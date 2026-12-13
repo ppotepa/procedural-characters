@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Procedural Characters · Laboratorium mimiki</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:24px;max-width:1120px;background:#151b1e;color:#f4efe6;font:15px system-ui;color-scheme:dark}
+header,.row,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:20px}
+h1{font-size:clamp(22px,3vw,32px);margin:0;letter-spacing:-.03em}
+a{color:#ecd3a2}
+button,select{font:inherit;border:1px solid #49595b;border-radius:6px;padding:8px 12px;color:inherit;background:#253034;cursor:pointer}
+button:hover,select:hover{border-color:#e4c997}
+button[aria-pressed=true],#play{background:#e4c997;color:#192126}
+main{display:grid;grid-template-columns: minmax(320px, .87fr) 1.2fr;gap:22px;align-items:start}
+section,aside{padding:18px;border:1px solid #3c494b;border-radius:12px;background:#20292c}
+aside{position:sticky;top:14px}
+nav button,.row>label{flex:1}
+#face{background:radial-gradient(ellipse at 42% 38%,#e0d9c4,#94a59d);border-radius:8px;margin:16px 0;overflow:hidden}
+svg{display:block;width:100%;aspect-ratio:1;height:auto}
+#mini{width:64px;height:64px;background:#bac0ad;overflow:hidden;border-radius:5px;margin-left:auto}
+select{display:block;width:100%;margin-top:5px}
+input{accent-color:#e8c994}
+h2{font-size:16px;margin:20px 0 12px}
+.slider{display:grid;grid-template-columns: minmax(126px,1fr) 1.5fr 36px;align-items:center;gap:10px;margin:12px 0}
+output{color:#f3d9a8;text-align:right;font:14px monospace}
+input[type=range]{width:100%;margin:0;cursor:pointer}
+#tabs{border-top:1px solid #445356;padding-top:16px;margin-top:18px;gap:5px}
+#tabs button{padding:7px;font-size:14px}
+small{display:block;color:#bbc6c6;margin-top:12px}
+@media(max-width:780px){main{display:block}aside{position:static;margin-bottom:12px}#face{max-width:240px;margin:12px auto}body{padding:10px}nav{gap:4px}button{padding:7px}section,aside{padding:12px}}
+#activity{margin:12px 0}
+#phrase{width:100%;margin-top:5px;border:1px solid #49595b;border-radius:6px;background:#151b1e;padding:9px;font:inherit;color:inherit}
+progress{width:100%;height:6px;accent-color:#e4c997}
+#face{max-width:min(100%,40vh);margin:12px auto}
+.shape{margin-top:12px}.shape label:first-child{flex:2}
+#activity{margin-top:0}
+.time{justify-content:space-between;margin-bottom:5px;color:#ecd3a2;font-size:14px}
+button:disabled{opacity:.5;cursor:default}
+.sample{margin:8px 0 12px;color:#d4dfdd;overflow-wrap:anywhere;white-space:pre-wrap;min-height:22px}
+.sample mark{border-radius:3px;background:#f2ca89;color:#172125}
+.transport{margin:8px 0 15px;border-bottom:1px solid #445356;padding-bottom:14px}
+.transport label{text-align:right;white-space:nowrap}
+#pause{min-width:100px}
+#clock{font-size:12px}
+@media(max-height:700px){aside{position:static}}
+@media(max-width:480px){.slider{grid-template-columns:120px 1fr 30px}.row>label{min-width:110px}.row select{min-width:0}#face{max-width:210px}}
+</style>
+<link rel="stylesheet" href="studio.css">
+
+<header><h1>Laboratorium mimiki</h1><nav><a id="studio" href="styles.html">Studio stylu</a><a href="index.html">Porównaj sylwetki</a></nav></header>
+<script src="studio-nav.js"></script>
+<main>
+<aside>
+<nav id="actors" aria-label="Postać"></nav>
+<div id="face"></div>
+<div class="row"><label><input id="idle" type="checkbox"> Ruch spoczynkowy</label><div id="mini" aria-label="Miniatura 64 px"></div></div>
+<div class="row shape"><label>Pozycja ust<select id="viseme"></select></label>
+<label>Język frazy<select id="language"><option>PL</option><option>EN</option></select></label></div>
+</aside>
+<section>
+<nav id="activity" aria-label="Aktywność">
+<button id="rest" aria-pressed="true">Spoczynek</button>
+<button id="typing" aria-pressed="false">Pisze</button>
+<button id="speech" aria-pressed="false">Mówi</button>
+</nav>
+<label for="phrase">Tekst próbny</label>
+<input id="phrase" maxlength="160" value="Mamo, mam pomysł… może jutro?" required>
+<div class="sample" id="sample"></div>
+<div class="row time"><strong id="cueLabel"></strong><output id="clock"></output></div>
+<input type="range" min="0" max="1" value="0" id="seek" aria-label="Pozycja we frazie">
+<progress hidden id="progress" max="1" value="0" aria-label="Przebieg frazy"></progress>
+<div class="row transport">
+<button id="prevCue" aria-label="Poprzednia pozycja">◀</button>
+<button id="pause" aria-pressed="false">Pauza</button>
+<button id="nextCue" aria-label="Następna pozycja">▶</button>
+<label><input id="loop" type="checkbox"> Zapętl</label>
+</div>
+<div class="row">
+<label>Dzień<select id="day"><option>1 · Zwykły dzień</option><option>2 · Kłopoty</option><option>3 · Poprawa</option></select></label>
+<label>Rozmówca<select id="listener"></select></label>
+</div>
+<div class="row" style="margin-top:14px">
+<label>Nastrój<select id="mood"></select></label>
+<label>Reakcja<select id="reaction"></select></label>
+</div>
+<h2>Przebieg reakcji</h2>
+<div class="row"><button id="play">Odtwórz reakcję</button><button id="hold" aria-pressed="false">Zatrzymaj wyraz</button><button id="reset">Reset</button></div>
+<nav id="tabs" aria-label="Regulacja"></nav>
+<div id="sliders"></div>
+<small>Scenariusze testowe. Ustawienia są pamiętane do zamknięcia strony. Mowa symuluje ruch ust bez dźwięku.</small>
+</section>
+</main>
+<script src="npc-appearance.bundle.js"></script>
+</html>

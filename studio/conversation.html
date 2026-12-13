@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Próba dialogu · Procedural Characters</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--sand:#f5cf94;--dim:#b3c2bd;--line:#3a4b49}
+body{margin:0;color:#f4efe4;background:#121b1c;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1120px,93%);margin:26px auto 50px}
+header,nav,.controls,.transport,.inputs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:32px}
+a{color:var(--sand);text-underline-offset:4px}small{font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--sand)}
+h1{font:normal clamp(32px,4vw,48px)/1.1 Georgia,serif;letter-spacing:-.03em;margin:8px 0}
+p{margin:0;color:var(--dim)}.layout,.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.layout{grid-template-columns:minmax(0,1fr) 300px;gap:24px}
+figure,aside,.transport,details{margin:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#1b2829}
+.face{background:radial-gradient(ellipse at 38% 38%,#607470,#384945);aspect-ratio:1/1}
+.face svg,.face canvas{display:block;width:100%;height:100%}
+figcaption{padding:14px 16px}strong{font:normal 22px Georgia;color:#fff4e3}
+figcaption p{margin-top:5px;font-size:13px}
+aside{padding:18px;display:grid;gap:12px;align-content:start}
+label{display:block;color:var(--dim);font-size:13px;flex:1}
+button,select,input,textarea{font:inherit;border:1px solid #536a64;color:#f9f2e7;border-radius:6px;padding:8px 10px;background:#243432;accent-color:var(--sand)}
+button,select{cursor:pointer}select,input,textarea{display:block;width:100%;min-width:0;margin-top:4px;font-size:15px}
+textarea{resize:vertical;min-height:74px}button:hover,select:hover{border-color:var(--sand)}
+#play{background:var(--sand);color:#322619;font-weight:650;min-width:88px}
+.transport{margin-top:14px;padding:13px}.transport input{flex:1;min-width:80px;padding:0;margin:0}
+output{font-variant-numeric:tabular-nums;font-size:13px;color:var(--dim)}
+details{margin-top:18px;padding:12px 16px}summary{cursor:pointer;color:var(--sand)}
+pre{overflow:auto;color:#b8dfca;font-size:14px}#line{font:italic 24px/1.35 Georgia,serif;margin:20px auto;color:#f4ead7;text-align:center;overflow-wrap:anywhere}
+@media(max-width:850px){.layout{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr}aside .wide{grid-column:1/-1}}
+@media(max-width:520px){header{margin-bottom:18px}.pair{gap:7px}figcaption{padding:10px}strong{font-size:18px}figcaption p{font-size:12px}.transport{gap:7px;padding:8px}#play{min-width:65px}aside{padding:12px}button,select{padding:7px}output{width:100%;text-align:right}}
+</style>
+<link rel="stylesheet" href="studio.css">
+
+<main>
+<header><div><small>Procedural Characters</small><h1>Próba dialogu</h1><p>Ta sama osoba i kwestia. Dwie różne relacje z rozmówcą.</p></div>
+<nav><a id="pairLab" href="sculpt.html">Portrety 2D i 3D</a><a id="studio" href="styles.html">Studio stylu</a><a id="lab" href="expressions.html">Mimika</a></nav></header>
+<script src="studio-nav.js"></script>
+<div class="layout"><section>
+<div class="pair">
+<figure><div id="friend" class="face"></div><figcaption><strong>Bliska osoba</strong><p>Swobodnie okazuje emocje.</p></figcaption></figure>
+<figure><div id="stranger" class="face"></div><figcaption><strong>Obcy rozmówca</strong><p>Kontroluje mimikę i odwraca wzrok.</p></figcaption></figure>
+</div>
+<div class="transport"><button id="play">Pauza</button><button id="replay" aria-label="Od początku" title="Od początku">↺</button><input id="seek" type="range" min="0" step="1" value="0" aria-label="Czas sceny"><output id="time"></output></div>
+<p id="line"></p>
+<div class="controls">
+<label>Rozmówca<select id="side"><option value="0">Bliska osoba</option><option value="1">Obcy rozmówca</option></select></label>
+<label>Klatka<select id="pixels"><option>64</option><option selected>128</option><option>256</option></select></label>
+<label>Liczba klatek<select id="count"><option>16</option><option selected>64</option><option>144</option></select></label>
+</div>
+<div class="controls" style="margin-top:12px"><button id="bake">Przygotuj arkusz PNG</button><span id="files" role="status" class="controls"></span></div>
+</section>
+<aside>
+<div class="inputs wide"><label>Seed obsady<input id="seed" value="2s6ur5" maxlength="64" spellcheck="false"></label><label>Postać<select id="actor"></select></label></div>
+<label>Nastrój<select id="mood"></select></label><label>Reakcja<select id="reaction"></select></label>
+<label>Widok<select id="renderer"><option value="svg">2D · SVG</option><option value="webgl">3D · WebGL</option></select></label>
+<label>Oświetlenie<select id="light"><option value="window">Okno</option><option value="studio">Studio</option><option value="autumn">Jesień</option><option value="monitor">Monitor</option><option value="lamp">Lampka</option><option value="fluorescent">Świetlówka</option><option value="evening">Wieczór</option><option value="cinematic">Filmowe</option><option value="flat">Bez światła</option></select></label>
+<div class="inputs wide"><label>Aktywność<select id="mode"><option value="speech">Mówi</option><option value="typing">Pisze</option><option value="idle">Słucha</option></select></label><label>Język kwestii<select id="language"><option>PL</option><option>EN</option></select></label></div>
+<label class="wide">Kwestia<textarea id="phrase" maxlength="180">O, to ty! Miło cię widzieć.</textarea></label>
+<button id="apply" class="wide">Odtwórz kwestię</button>
+</aside></div>
+<details><summary>Osadź lewy portret w swojej grze</summary><p>Umieść plik portrait-player.bundle.js obok strony. Przekazuj czas sceny w milisekundach. Synchronizacja mowy opiera się na tekście, bez dźwięku.</p><pre id="snippet"></pre></details>
+</main>
+<script src="portrait-player.bundle.js"></script>
+<script src="conversation.js"></script>
+</html>

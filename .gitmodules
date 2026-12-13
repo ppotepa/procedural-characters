@@ -1,0 +1,6 @@
+[submodule "vendor/facesjs"]
+	path = vendor/facesjs
+	url = https://github.com/ppotepa/facesjs.git
+[submodule "vendor/pixel-rig"]
+	path = vendor/pixel-rig
+	url = https://github.com/ppotepa/pixel-rig.git

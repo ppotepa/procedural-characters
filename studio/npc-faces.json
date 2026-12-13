@@ -1,0 +1,278 @@
+[
+  {
+    "fatness": 0.34,
+    "teamColors": [
+      "#89bfd3",
+      "#7a1319",
+      "#07364f"
+    ],
+    "hairBg": {
+      "id": "none"
+    },
+    "body": {
+      "id": "body",
+      "color": "#f0c5a3",
+      "size": 0.96
+    },
+    "jersey": {
+      "id": "baseball"
+    },
+    "ear": {
+      "id": "ear1",
+      "size": 0.57
+    },
+    "head": {
+      "id": "head17",
+      "shave": "rgba(0,0,0,0)"
+    },
+    "eyeLine": {
+      "id": "none"
+    },
+    "smileLine": {
+      "id": "none",
+      "size": 0.58
+    },
+    "miscLine": {
+      "id": "none"
+    },
+    "facialHair": {
+      "id": "none"
+    },
+    "eye": {
+      "id": "eye13",
+      "angle": 1,
+      "size": 0.88
+    },
+    "eyebrow": {
+      "id": "eyebrow1",
+      "angle": 2
+    },
+    "hair": {
+      "id": "bald",
+      "color": "#272421",
+      "flip": true
+    },
+    "mouth": {
+      "id": "mouth3",
+      "flip": false
+    },
+    "nose": {
+      "id": "nose2",
+      "size": 0.9,
+      "flip": false
+    },
+    "glasses": {
+      "id": "none"
+    },
+    "accessories": {
+      "id": "none"
+    }
+  },
+  {
+    "fatness": 0.42,
+    "teamColors": [
+      "#89bfd3",
+      "#7a1319",
+      "#07364f"
+    ],
+    "hairBg": {
+      "id": "none"
+    },
+    "body": {
+      "id": "body4",
+      "color": "#fedac7",
+      "size": 0.91
+    },
+    "jersey": {
+      "id": "baseball"
+    },
+    "ear": {
+      "id": "ear2",
+      "size": 0.98
+    },
+    "head": {
+      "id": "female1",
+      "shave": "rgba(0,0,0,0)"
+    },
+    "eyeLine": {
+      "id": "none"
+    },
+    "smileLine": {
+      "id": "none",
+      "size": 0.5
+    },
+    "miscLine": {
+      "id": "freckles1"
+    },
+    "facialHair": {
+      "id": "none"
+    },
+    "eye": {
+      "id": "female7",
+      "angle": 0,
+      "size": 0.88
+    },
+    "eyebrow": {
+      "id": "female10",
+      "angle": 3
+    },
+    "hair": {
+      "id": "female4",
+      "color": "#272421",
+      "flip": true
+    },
+    "mouth": {
+      "id": "smile3",
+      "flip": false
+    },
+    "nose": {
+      "id": "nose2",
+      "size": 0.78,
+      "flip": false
+    },
+    "glasses": {
+      "id": "none"
+    },
+    "accessories": {
+      "id": "none"
+    }
+  },
+  {
+    "fatness": 0.76,
+    "teamColors": [
+      "#89bfd3",
+      "#7a1319",
+      "#07364f"
+    ],
+    "hairBg": {
+      "id": "none"
+    },
+    "body": {
+      "id": "body4",
+      "color": "#5c3937",
+      "size": 1.1
+    },
+    "jersey": {
+      "id": "baseball"
+    },
+    "ear": {
+      "id": "ear1",
+      "size": 1.18
+    },
+    "head": {
+      "id": "head7",
+      "shave": "rgba(0,0,0,0)"
+    },
+    "eyeLine": {
+      "id": "none"
+    },
+    "smileLine": {
+      "id": "none",
+      "size": 1.66
+    },
+    "miscLine": {
+      "id": "none"
+    },
+    "facialHair": {
+      "id": "none"
+    },
+    "eye": {
+      "id": "eye9",
+      "angle": 3,
+      "size": 0.88
+    },
+    "eyebrow": {
+      "id": "eyebrow7",
+      "angle": -3
+    },
+    "hair": {
+      "id": "afro2",
+      "color": "#272421",
+      "flip": true
+    },
+    "mouth": {
+      "id": "mouth2",
+      "flip": true
+    },
+    "nose": {
+      "id": "nose3",
+      "size": 1,
+      "flip": false
+    },
+    "glasses": {
+      "id": "none"
+    },
+    "accessories": {
+      "id": "none"
+    }
+  },
+  {
+    "fatness": 0.28,
+    "teamColors": [
+      "#89bfd3",
+      "#7a1319",
+      "#07364f"
+    ],
+    "hairBg": {
+      "id": "none"
+    },
+    "body": {
+      "id": "body",
+      "color": "#eab687",
+      "size": 0.86
+    },
+    "jersey": {
+      "id": "baseball"
+    },
+    "ear": {
+      "id": "ear1",
+      "size": 0.79
+    },
+    "head": {
+      "id": "head13",
+      "shave": "rgba(0,0,0,0)"
+    },
+    "eyeLine": {
+      "id": "none"
+    },
+    "smileLine": {
+      "id": "none",
+      "size": 1.33
+    },
+    "miscLine": {
+      "id": "freckles1"
+    },
+    "facialHair": {
+      "id": "none"
+    },
+    "eye": {
+      "id": "female6",
+      "angle": -1,
+      "size": 0.88
+    },
+    "eyebrow": {
+      "id": "eyebrow20",
+      "angle": -2
+    },
+    "hair": {
+      "id": "afro2",
+      "color": "#0f0902",
+      "flip": true
+    },
+    "mouth": {
+      "id": "smile3",
+      "flip": false
+    },
+    "nose": {
+      "id": "nose2",
+      "size": 0.75,
+      "flip": false
+    },
+    "glasses": {
+      "id": "none"
+    },
+    "accessories": {
+      "id": "none"
+    }
+  }
+]

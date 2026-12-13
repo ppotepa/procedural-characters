@@ -1,0 +1,28 @@
+{
+  "name": "procedural-characters",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic characters for SVG, WebGL and pixel-art previews",
+  "exports": {
+    ".": "./studio/portrait-player.js",
+    "./pixel": "./studio/npc-renderer.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test \"studio/*.test.mjs\"",
+    "test:browser": "node studio/sculpt-browser.mjs && node studio/style-smoke.mjs",
+    "audit:portraits": "node studio/run-portrait-audit.mjs",
+    "check": "npm run build && npm test && npm run test:browser"
+  },
+  "devDependencies": {
+    "dlv": "^1",
+    "dset": "^3",
+    "svg-path-bbox": "^2.1.0",
+    "svgo": "^4.1.0",
+    "esbuild": "0.28.2"
+  }
+}

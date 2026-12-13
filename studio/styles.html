@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio stylu · Procedural Characters</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--accent:#f1ca8c;--line:#3a4848;--muted:#a9bbba}
+body{margin:0 auto;padding:24px clamp(14px,3vw,48px);max-width:1640px;background:#151b1c;color:#f5f2ea;font:15px/1.45 system-ui,sans-serif}
+header,nav,.row,.pair,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,.pair,footer{justify-content:space-between}
+header{margin-bottom:26px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,3vw,34px);letter-spacing:-.04em}
+h2{font-size:17px}
+small,.tag{font-size:11px;letter-spacing:.15em;font-weight:700;color:var(--accent);text-transform:uppercase}
+a{color:var(--accent);text-underline-offset:4px}
+nav{gap:20px}
+button,select{font:inherit;font-size:14px;padding:8px 11px;background:#253031;color:inherit;border:1px solid #495958;border-radius:6px;cursor:pointer}
+button:hover,select:hover{border-color:var(--accent)}
+.primary,button[aria-pressed=true]{background:var(--accent);color:#251f15;border-color:transparent;font-weight:600}
+main{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:24px;align-items:start}
+aside,article{background:#20292a;border:1px solid var(--line);border-radius:12px}
+aside{padding:18px}
+hr{border:0;border-bottom:1px solid var(--line);margin:16px 0}
+#fields label,#materialFields label,#lightFields label{display:grid;align-items:center;grid-template-columns:104px 1fr 36px;gap:6px;font-size:13px;min-height:30px}
+input{accent-color:var(--accent);cursor:pointer;margin:0}
+input[type=range]{width:100%;min-width:0}
+input[type=color]{height:28px;width:54px;border:none;background:none;padding:0}
+output{color:var(--accent);text-align:right;font-variant-numeric:tabular-nums}
+#gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}
+article{overflow:hidden;min-width:0}
+.portrait{aspect-ratio:1;margin:auto;max-width:100%;width:var(--size,100%)}
+svg{display:block;width:100%;height:100%}
+.stage{background:radial-gradient(ellipse at 50% 40%,#626d67,#3e4a47);display:grid;place-items:center}
+.stage{grid-template-columns:minmax(0,1fr)}
+footer{padding:10px 12px;font-size:14px;font-weight:600}
+footer button{padding:2px 6px;font-size:11px;color:var(--muted)}
+.ref{border-color:#748889}
+.ref .tag{color:#bbd7da}
+#note,p{font-size:13px;color:var(--muted)}
+#note{margin-top:10px;min-height:20px}
+#save{flex:1}
+#tools,#seedTools,#playback{margin-top:12px}
+#seek{flex:1;min-width:80px}#cueLabel{min-width:95px;font-size:13px}
+#seed{max-width:45%;padding:8px 10px;background:#20292a;color:var(--accent);border:1px solid #495958;border-radius:6px;cursor:text}
+footer a{color:inherit;text-decoration-style:dotted}
+#sizes{margin-left:auto}
+#gallery.large{grid-template-columns:repeat(auto-fit,minmax(min(100%,258px),1fr))}
+@media(max-width:1150px){#gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:780px){main{grid-template-columns:1fr}#sizes{margin:0}header{margin-bottom:14px}aside{grid-row:2}#gallery{gap:8px}footer{padding:8px}}
+#panels{display:flex;gap:6px;margin-bottom:16px}
+#panels button{flex:1 0 auto;padding:8px 5px;font-size:13px}
+#materialPanel p{margin:12px 0}
+#materialPanel button{display:block;width:100%;margin-top:10px}
+#relief{flex:1;min-width:0}
+#compareRelief{width:100%;margin:8px 0 14px}
+#lighting{max-width:100%;width:100%;margin:12px 0}
+#compareLight{width:100%;margin-top:14px}
+#swatches{display:flex;gap:3px;height:12px;border-radius:4px;overflow:hidden;margin-bottom:12px}
+#swatches span{flex:1}
+@media(min-width:781px){aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto}}
+</style>
+<link rel="stylesheet" href="studio.css">
+
+<header><div><small>Procedural Characters</small><h1>Studio stylu</h1></div>
+<nav><a id="sculpt" href="sculpt.html">Portret 3D</a><a href="index.html">Sylwetki</a><a id="conversation" href="conversation.html">Próba dialogu</a><a id="lab" href="expressions.html">Sprawdź styl w laboratorium mimiki →</a></nav></header>
+<script src="studio-nav.js"></script>
+<main>
+<section>
+<div class="row"><select id="pose" aria-label="Wyraz twarzy"></select>
+<select id="mode" aria-label="Aktywność"><option value="idle">Spoczynek</option><option value="speech" selected>Mówienie</option><option value="typing">Pisanie</option></select>
+<button id="play" aria-pressed="false">▶ Animuj</button>
+<select id="sizes" aria-label="Rozmiar portretu"><option value="100%">Dopasuj</option><option>32px</option><option>64px</option><option>128px</option><option>256px</option></select></div>
+<div class="row" id="playback">
+<select id="viseme" aria-label="Pozycja ust"></select>
+<input type="range" id="seek" aria-label="Pozycja we frazie" min="0" value="0">
+<output id="cueLabel"></output>
+</div>
+<div class="row" id="tools"><button id="compare" aria-pressed="false">Porównaj A/B</button><button id="pin">Ustaw bieżący jako A</button>
+<button id="crowd" aria-pressed="false">Losuj 20 NPC</button><select id="hat" aria-label="Nakrycie głowy"><option value="auto">Nakrycia z obsady</option><option value="none">Bez nakryć</option></select><button id="copy">Kopiuj link</button></div>
+<div id="seedTools" hidden><label for="seed">Seed obsady</label> <input id="seed" maxlength="64" spellcheck="false"> <button id="again">Losuj ponownie</button></div>
+<div id="gallery"></div>
+<p id="legend"></p>
+</section>
+<aside>
+<div class="pair"><h2>Styl B</h2><select id="preset" aria-label="Preset"><option value="painted">Malowany</option><option value="natural">Naturalny</option><option value="editorial">Ilustracja</option><option value="classic">Klasyczny</option></select></div>
+<hr>
+<div id="panels"><button id="lightTab" aria-pressed="true" aria-controls="lightPanel">Światło</button>
+<button id="materialTab" aria-pressed="false" aria-controls="materialPanel">Materiały</button>
+<button id="faceTab" aria-pressed="false" aria-controls="facePanel">Rysy i kolor</button></div>
+<div class="pair" style="margin:10px 0"><label for="outlines">Rysuj kontury</label><input type="checkbox" id="outlines" checked></div>
+<div id="lightPanel">
+<div class="pair"><label for="relief">Twarz</label>
+<select id="relief"><option value="paint">Cieniowanie SVG</option><option value="surface">Relief</option><option value="cast">Relief z cieniem nosa</option></select></div>
+<button id="compareRelief">Porównaj z cieniowaniem SVG</button>
+<label for="lighting">Oświetlenie portretu</label>
+<select id="lighting"></select>
+<div id="swatches" title="Cień, półton i światło pierwszej postaci"><span></span><span></span><span></span></div>
+<div id="lightFields"></div>
+<button id="compareLight">Porównaj z płaskim światłem</button>
+</div>
+<div id="materialPanel" hidden>
+<div id="materialFields"></div>
+<p id="materialHint"></p>
+<button id="natural">Zastosuj naturalne materiały</button>
+<button id="compareMaterials">Porównaj z wersją bez detali</button>
+</div>
+<div id="facePanel" hidden>
+<div class="pair"><label for="eyeShape">Kształt oczu</label><select id="eyeShape"><option value="classic">Zaokrąglone</option><option value="angular">Kanciaste</option></select></div>
+<div class="pair" style="margin:10px 0"><label for="ink">Kolor konturu</label><input id="ink" type="color"></div>
+<div id="fields"></div></div>
+<hr>
+<div class="row"><button id="save" class="primary">Zapisz JSON</button><button id="load">Wczytaj</button><button id="reset">Reset</button></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<p id="note" role="status"></p>
+</aside>
+</main>
+<script src="npc-appearance.bundle.js"></script>
+</html>
