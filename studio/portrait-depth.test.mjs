@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildHeight } from "./portrait-height.js";
-import { shadeHeight } from "./portrait-radiance.js";
-import { PRESETS } from "./portrait-styles.js";
+import { buildHeight } from "./render/svg/portrait-height.js";
+import { shadeHeight } from "./render/svg/portrait-radiance.js";
+import { PRESETS } from "./render/portrait-styles.js";
 
 const size = 128;
 const eyes = [{x:140,y:310}, {x:260,y:310}];

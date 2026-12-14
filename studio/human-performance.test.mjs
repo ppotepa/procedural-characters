@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { identityFor } from "./portrait-identity.js";
-import { emotionalPose } from "./portrait-performance.js";
-import { attentionAt } from "./human-attention.js";
-import { createScene, freezeFrame, sampleFrame, samplePerformance } from "./human-performance.js";
+import { identityFor } from "./core/animation/portrait-identity.js";
+import { emotionalPose } from "./core/animation/portrait-performance.js";
+import { attentionAt } from "./core/animation/human-attention.js";
+import { createScene, freezeFrame, sampleFrame, samplePerformance } from "./core/animation/human-performance.js";
 
 const npc = Object.freeze({id:"town/2",actorIndex:2,identity:identityFor("2s6ur5/2")});
 const at = (scene,t) => sampleFrame(npc,scene,t).pose;

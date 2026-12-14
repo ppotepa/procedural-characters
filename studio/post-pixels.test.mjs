@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { palettes, processPixels } from "./post-pixels.js";
-import { fxProfiles } from "./post-profiles.js";
-import { patterns } from "./post-patterns.js";
+import { palettes, processPixels } from "./core/pixel/post-pixels.js";
+import { fxProfiles } from "./core/pixel/post-profiles.js";
+import { patterns } from "./core/pixel/post-patterns.js";
 
 function image(width = 13, height = 11) {
   const data = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) => (i * 73) % 256);

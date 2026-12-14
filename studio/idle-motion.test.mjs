@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionAt } from "./human-attention.js";
-import { createScene, sampleFrame, samplePerformance } from "./human-performance.js";
-import { closedBlink } from "./human-expression.js";
-import { normalizeIdle } from "./idle-profiles.js";
-import { variants } from "./portrait-cast.js";
-import { idleAt } from "./portrait-identity.js";
-import { actors } from "./portrait-people.js";
-import { hairSwing, poseHairSwing } from "./sculpt-motion.js";
+import { attentionAt } from "./core/animation/human-attention.js";
+import { createScene, sampleFrame, samplePerformance } from "./core/animation/human-performance.js";
+import { closedBlink } from "./core/animation/human-expression.js";
+import { normalizeIdle } from "./core/animation/idle-profiles.js";
+import { variants } from "./core/character/portrait-cast.js";
+import { idleAt } from "./core/animation/portrait-identity.js";
+import { actors } from "./core/character/portrait-people.js";
+import { hairSwing, poseHairSwing } from "./editor/sculpt-motion.js";
 
 const cast = variants(actors,"2s6ur5");
 const person = cast[13];

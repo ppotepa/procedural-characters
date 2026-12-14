@@ -1,5 +1,7 @@
 # Recenzja i przebudowa studia postaci
 
+Przebieg i wyniki późniejszego refaktoru są w [aktualnym przeglądzie](../docs/refactor-review.md).
+
 **[Otwórz studio](index.html)** · [NPC 14 z okularami, LCD](index.html#tab=portrait&seed=2s6ur5&actor=13&view=both&color=1&extras=1&hair=1&yaw=-2&pitch=0&body=0&fx=lcd) · [NPC 11, VGA](index.html#tab=portrait&seed=2s6ur5&actor=10&view=both&color=1&extras=1&hair=1&yaw=0&pitch=0&body=0&fx=vga)
 
 ## Werdykt

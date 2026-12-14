@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { actors } from "./portrait-people.js";
-import { variants, personById } from "./portrait-cast.js";
-import { resolvePerson } from "./human-appearance.js";
+import { actors } from "./core/character/portrait-people.js";
+import { variants, personById } from "./core/character/portrait-cast.js";
+import { resolvePerson } from "./core/character/human-appearance.js";
 
 test("reference casts retain all face, identity and wardrobe draws", () => {
   // Captured before extracting the shared input. Exclude new descriptor fields.

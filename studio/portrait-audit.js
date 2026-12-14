@@ -1,16 +1,15 @@
 // Research only. A single immutable input is handed to the two real geometry
 // builders. No screenshots, pixel matching or game state.
-import {actors} from "./portrait-people.js";
-import {variants} from "./portrait-cast.js";
-import {makeRig} from "./portrait-rig.js";
-import {PRESETS} from "./portrait-styles.js";
+import {makeRig} from "./render/svg/portrait-rig.js";
+import {PRESETS} from "./render/portrait-styles.js";
 
 
-import {phraseTimeline} from "./activity.js";
-import {makeHead} from "./sculpt-head.js";
-import {addEyes} from "./sculpt-eyes.js";
-import {addFeatures,lipContours} from "./sculpt-features.js";
-import {samplePerformance,createScene,sampleFrame} from "./human-performance.js";
+import {phraseTimeline} from "./core/animation/activity.js";
+import {makeHead} from "./render/webgl/sculpt-head.js";
+import { addEyes } from "./render/webgl/sculpt-eyes.js";
+import { addFeatures } from "./render/webgl/sculpt-features.js";
+import { lipContours } from "./render/webgl/lip-contours.js";
+import {samplePerformance,createScene,sampleFrame} from "./core/animation/human-performance.js";
 
 function freeze(o) {
   if(o && typeof o==="object") {
@@ -130,13 +129,10 @@ function auditLids(host,rig,person,base,stats) {
   }
 }
 
-function run() {
-  const host=document.createElement("div");
-  host.style.width="580px";
-  document.body.append(host);
+export function auditPortraits(host, cohorts, transferCohorts) {
   const report={};
-  for(const seed of ["2s6ur5","Wierzbin"]) {
-    const cast=freeze(variants(actors,seed));
+  for(const [seed,people] of cohorts) {
+    const cast=freeze(people);
     const lids={samples:0,closed:0,worst:0};
     const speech={closed:0,opened:0,mismatch:0};
     const rows=cast.map((p,actor)=>{
@@ -175,9 +171,8 @@ function run() {
       timing:Object.fromEntries(["idle","speech","typing"].map(mode=>[mode,timing(cast,mode)]))};
   }
   const trials=[];
-  for(let i=0;i<10;i++) {
-    const seed="portrait-transfer-"+i;
-    for(const p of freeze(variants(actors,seed))) {
+  for(const [seed,people] of transferCohorts) {
+    for(const p of freeze(people)) {
       host.replaceChildren();
       const rig=makeRig(host,p);
       rig.setStyle(PRESETS.natural);
@@ -192,9 +187,9 @@ function run() {
     const max=Math.max(...after),worst=trials[after.indexOf(max)];
     report.transfer[name]={mae:round(mean(after)),max:round(max),worst:worst.seed+" "+worst.npc};
   }
-  for(const seed of ["2s6ur5","Wierzbin"]) {
+  for(const [seed,people] of cohorts) {
     const {speech,sideOK,geometry,timing}=report[seed];
-    if(speech.mismatch || sideOK!==20 || timing.speech.openAfterEnd)
+    if(speech.mismatch || sideOK!==people.length || timing.speech.openAfterEnd)
       throw Error(seed+" inconsistent side, closure or end of utterance");
     for(const [field,limit] of Object.entries({mouth:.01,gap:.01,height:.025,corner:.012}))
       if(!(geometry[field].worst<limit)) throw Error(seed+" "+field+" exceeds "+limit);
@@ -203,5 +198,3 @@ function run() {
     if(name!=="actors" && !(row.max<.01)) throw Error("Mouth mismatch in "+name);
   return report;
 }
-try { document.body.textContent=JSON.stringify(run()); }
-catch(error) { document.body.textContent="ERROR "+error.stack; }

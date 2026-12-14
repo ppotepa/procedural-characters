@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {normalizeIdle, profiles, channels} from "./idle-profiles.js";
+import {normalizeIdle, profiles, channels} from "./core/animation/idle-profiles.js";
 
 test("the six idle presets retain independent motion channels", () => {
   const values = {

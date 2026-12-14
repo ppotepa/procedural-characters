@@ -1,7 +1,11 @@
+import { viewFrames } from "./editor/view-frames.js";
+import { castSession, mountCastControls } from "./editor/cast-session.js";
+import { viewRoute } from "./editor/route.js";
 import * as player from "./portrait-player.js";
-import {populate} from "./studio-controls.js";
-import {studioClock} from "./studio-clock.js";
-import {createIdleSettings,setupIdleChoice,setupIdleControls} from "./idle-controls.js";
+import {populate} from "./editor/studio-controls.js";
+import {studioClock} from "./editor/studio-clock.js";
+import { createIdleSettings } from "./editor/idle-session.js";
+import {setupIdleChoice,setupIdleControls} from "./editor/idle-controls.js";
 import {startPortrait} from "./sculpt.js";
 import {startStudio} from "./style-lab.js";
 import {startLab} from "./expression-lab.js";
@@ -20,10 +24,8 @@ refreshChoice();
 const workspace = byId("workspace");
 const tabs = [...document.querySelectorAll(".studio-nav [data-tab]")];
 const views = new Map();
-const actor = byId("actor"), seedField = byId("seed");
 const params = () => new URLSearchParams(location.hash.slice(1));
-let active, cast, lastSeed, index, line, styleChoice = "B", animation;
-const slots = new Map();
+let active, line, styleChoice = "B";
 let noticeTimer;
 function notice(message) {
   clearTimeout(noticeTimer);
@@ -31,35 +33,11 @@ function notice(message) {
   noticeTimer = setTimeout(() => byId("notice").textContent = "", 3500);
 }
 
-function setCast(seed, slot) {
-  if (!cast || seed !== cast.seed) {
-    cast = {seed, people:player.castFor(seed || undefined)};
-    if (seed) lastSeed = seed;
-    actor.replaceChildren(...cast.people.map((person,i) => new Option(person.name,i)));
-    byId("seedTools").hidden = !seed;
-  }
-  byId("castMode").value = seed ? "npc" : "base";
-  seedField.value = seed;
-  index = Math.max(0, Math.min(cast.people.length-1, parseInt(slot,10) || 0));
-  actor.value = String(index);
-  slots.set(byId("castMode").value,index);
-}
-function select(slot, seed = cast.seed) {
-  setCast(seed,slot);
+const castState=castSession(player.castFor);
+const {set:setCast,select}=mountCastControls(byId,castState,()=>{
   refresh();
   save();
-}
-const roll = () => crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
-byId("castMode").onchange = e => {
-  const group = e.target.value;
-  select(slots.get(group) ?? 0, group === "npc" ? lastSeed || roll() : "");
-};
-byId("again").onclick = () => select(index,roll());
-seedField.onchange = () => select(index,seedField.value.trim().slice(0,64) || cast.seed);
-seedField.onkeydown = e => { if (e.key === "Enter") seedField.blur(); };
-actor.onchange = () => select(actor.value);
-byId("prev").onclick = () => select((index+cast.people.length-1) % cast.people.length);
-byId("next").onclick = () => select((index+1) % cast.people.length);
+});
 clock.control.onchange = () => refresh();
 byId("copy").onclick = async () => {
   try {
@@ -68,32 +46,8 @@ byId("copy").onclick = async () => {
   } catch { notice("Skopiuj adres z paska przeglądarki."); }
 };
 
-// A route contains the cast plus only the settings understood by this editor.
-// Style A/B travels between the gallery and the expression preview.
-function route(name, slot = index, side = styleChoice) {
-  const options = new URLSearchParams({tab:name});
-  if (cast.seed) options.set("seed",cast.seed);
-  else options.set("cast","base");
-  options.set("actor",slot);
-  const own = views.get(name)?.options;
-  if (name === "portrait" && !own) {
-    for (const [k,v] of Object.entries({view:"both",color:1,extras:1,hair:1,yaw:0,pitch:0,body:0,live:1})) options.set(k,v);
-  }
-  if (own) for (const [k,v] of own) options.set(k,v);
-  if (name === "expressions" || name === "styles") {
-    const source = views.get("styles")?.options ?? views.get("expressions")?.options;
-    for (const key of ["style","ref","hat","idle"]) {
-      if (source?.has(key)) options.set(key,source.get(key));
-      else options.delete(key);
-    }
-    options.delete("side");
-    if (name === "expressions" && side === "A" && options.has("ref")) options.set("side","A");
-  }
-  if (name === "conversation" && !own && views.has("portrait")) {
-    const view = views.get("portrait").options.get("view");
-    if (!view || view === "webgl") options.set("renderer","webgl");
-  }
-  return options;
+function route(name, slot = castState.index, side = styleChoice) {
+  return viewRoute(name, slot, side, castState.cast.seed, views);
 }
 function save() {
   if (!active) return;
@@ -106,26 +60,18 @@ function save() {
   }
 }
 
-// Only the connected editor can schedule a frame. Keep the pending callback
-// on its own view so a running animation can resume without a time jump.
-function schedule() {
-  if (animation || !active?.pending || document.hidden) return;
-  animation = requestAnimationFrame(now => {
-    animation = 0;
-    const frame = active.pending;
-    active.pending = null;
-    frame?.(now);
-  });
-}
+const frames=viewFrames({
+  active:()=>active, hidden:()=>document.hidden,
+  request:callback=>requestAnimationFrame(callback), cancel:id=>cancelAnimationFrame(id),
+});
 function suspend() {
   idle.setComparison(false);
-  cancelAnimationFrame(animation);
-  animation = 0;
+  frames.suspend();
   active?.editor?.suspend?.();
 }
 function snapshot() {
   const options = active.name === "expressions" ? route("expressions") : null;
-  return {cast,index,fps:clock.fps,line,idle:active.idleProfile,
+  return {cast:castState.cast,index:castState.index,fps:clock.fps,line,idle:active.idleProfile,
     style:options && JSON.stringify([options.get("style"),options.get("ref"),options.get("hat"),options.get("side")])};
 }
 function refresh() {
@@ -135,7 +81,7 @@ function refresh() {
   for (const key in state) changed[key] = before[key] !== state[key];
   view.editor.update(changed);
   view.idleControls?.refresh();
-  schedule();
+  frames.schedule();
 }
 
 function mount(name, options, showcase) {
@@ -145,13 +91,13 @@ function mount(name, options, showcase) {
   const view = {
     name,root,clock,options,select,route,showcase,
     get: id => root.querySelector("#"+id),
-    get cast() { return cast; },
-    get index() { return index; },
+    get cast() { return castState.cast; },
+    get index() { return castState.index; },
     get line() { return line; },
     get idleProfile() { return name === "portrait" ? idle.preview : idle.profile; },
     get stepMs() { return clock.fps ? 1000 / clock.fps : 0; },
-    request(callback) { view.pending = callback; if (active === view) schedule(); },
-    cancel() { view.pending = null; },
+    request(callback) { frames.request(view,callback); },
+    cancel() { frames.cancel(view); },
     save(next) {
       view.options = next;
       if (active === view) save();
@@ -220,8 +166,8 @@ function restore(fresh) {
       view.editor?.dispose?.();
     }
     views.clear();
-    slots.clear();
-    active = cast = line = lastSeed = undefined;
+    castState.reset();
+    active = line = undefined;
   }
   const query = params();
   const name = Object.hasOwn(editors,query.get("tab")) ? query.get("tab") : "portrait";
@@ -251,12 +197,12 @@ workspace.addEventListener("click",event => {
   if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   styleChoice = link.dataset.side;
-  setCast(cast.seed,link.dataset.actor);
+  setCast(castState.cast.seed,link.dataset.actor);
   show("expressions",{push:true,focus:true});
 });
 window.addEventListener("popstate",e => restore(!e.state?.studio));
 document.addEventListener("visibilitychange",() => {
-  if (document.hidden) { cancelAnimationFrame(animation); animation = 0; }
+  if (document.hidden) frames.suspend();
   else { clock.reset(); refresh(); }
 });
 restore(true);

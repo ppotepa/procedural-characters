@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {LIGHTS,lightAngles,lightVector,projectedStyle,encode,decode} from "./portrait-light.js";
-import {PRESETS} from "./portrait-styles.js";
-import {spectacleFit} from "./portrait-input.js";
+import { LIGHTS } from "./render/light-presets.js";
+import { lightAngles, lightVector, encode, decode } from "./render/portrait-light.js";
+import { projectedStyle } from "./render/svg/light-projection.js";
+import {PRESETS} from "./render/portrait-styles.js";
+import {spectacleFit} from "./core/character/portrait-input.js";
 
 test("preset key rays agree with mesh and relief space",()=>{
   for(const light of Object.values(LIGHTS)) {
@@ -41,10 +43,10 @@ test("spectacles leave space at the bridge even for closely set eyes",()=>{
   }
 });
 
-import { actors } from "./portrait-people.js";
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
-import { addGlasses } from "./sculpt-glasses.js";
+import { actors } from "./core/character/portrait-people.js";
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { addGlasses } from "./render/webgl/sculpt-glasses.js";
 
 test("rigid spectacle rims clear the cheeks through a broad smile",()=>{
   for(const seed of ["2s6ur5","Wierzbin"]) for(const actor of variants(actors,seed)) {

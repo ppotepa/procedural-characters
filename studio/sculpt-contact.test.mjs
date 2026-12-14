@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with {type:"json"};
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
-import { contactTarget, orbitFrame } from "./sculpt-eyes.js";
-import { cameraParameters } from "./sculpt-render.js";
+import faces from "./core/character/npc-faces.json" with {type:"json"};
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { contactTarget, orbitFrame } from "./render/webgl/eye-geometry.js";
+import { cameraParameters } from "./render/webgl/sculpt-render.js";
 
 const clamp=(v,limit)=>Math.max(-limit,Math.min(limit,v));
 const presets=faces.map((face,i)=>({face,gender:i%2?"female":"male"}));

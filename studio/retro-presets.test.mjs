@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createRetro,patchRetro,resetSection,spriteSettings,presets} from "./retro-presets.js";
-import {fxProfiles} from "./post-profiles.js";
-import {palettes} from "./post-pixels.js";
-import {processPixels} from "./post-pixels.js";
+import {fxProfiles} from "./core/pixel/post-profiles.js";
+import {palettes} from "./core/pixel/post-pixels.js";
+import {processPixels} from "./core/pixel/post-pixels.js";
 
 const pixels=(width,height,make)=>{
   const data=new Uint8ClampedArray(width*height*4);

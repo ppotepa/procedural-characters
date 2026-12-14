@@ -1,0 +1,31 @@
+/* Style comparison */
+.styles .pair,#panels{display:flex;align-items:center;justify-content:space-between;gap:7px}
+.styles .pair select{max-width:68%}
+.styles .block .row+.row{margin-top:11px}
+#fields label,#materialFields label,#lightFields label{display:grid;align-items:center;grid-template-columns:104px 1fr 36px;gap:6px;font-size:13px;min-height:30px}
+.styles output{text-align:right}
+.styles #gallery{margin:16px 0}
+.styles [data-selected]{order:-1}
+.styles #gallery.single{grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.styles #gallery.single article{width:min(100%,460px);margin:auto}
+.styles #gallery.single .portrait{max-height:460px}
+#tools label{white-space:nowrap}
+.styles .portrait{aspect-ratio:1;margin:auto;max-width:100%;width:var(--size,100%)}
+.styles .stage{display:grid;place-items:center;grid-template-columns:minmax(0,1fr);background:var(--well)}
+.styles footer button{padding:3px 7px;font-size:11px}
+.styles footer a{color:inherit;text-decoration-style:dotted}
+.tag{color:var(--gold);font:700 12px monospace}
+.ref .tag{color:#bbd7da}
+#note{margin-top:10px;min-height:18px}
+.styles #save{flex:1}
+#cueLabel{min-width:92px}
+#sizes{margin-left:auto}
+.styles #gallery.large{grid-template-columns:repeat(auto-fit,minmax(min(100%,258px),1fr))}
+#panels button{flex:auto;padding:8px 4px}
+#materialPanel p{margin:12px 0}
+#materialPanel button{display:block;width:100%;margin-top:10px}
+#relief{flex:1}
+#compareRelief{width:100%;margin:8px 0 14px}
+#lighting{width:100%;margin:7px 0}
+#compareLight{width:100%;margin-top:14px}
+.styles #swatches{height:12px;margin-bottom:12px}

@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with { type: "json" };
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
-import { mouthLandmarks } from "./portrait-details.js";
-import { addFeatures } from "./sculpt-features.js";
-import { materials, meshBuffer } from "./sculpt-mesh.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { mouthLandmarks } from "./render/mouth-landmarks.js";
+import { addFeatures } from "./render/webgl/sculpt-features.js";
+import { materials, meshBuffer } from "./render/webgl/sculpt-mesh.js";
 
 const prototypes = [
   {gender:"male",hair:"crop",build:"slim",face:faces[0]},

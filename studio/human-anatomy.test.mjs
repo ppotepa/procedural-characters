@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with { type: "json" };
-import { identityFor } from "./portrait-identity.js";
-import { anatomyFor } from "./human-anatomy.js";
-import { prepareGeometry } from "./portrait-geometry.js";
-import { makeHead } from "./sculpt-head.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
+import { identityFor } from "./core/animation/portrait-identity.js";
+import { anatomyFor } from "./core/character/human-anatomy.js";
+import { prepareGeometry } from "./render/svg/portrait-geometry.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
 
 const raw = {face:faces[0], gender:"male", identity:identityFor("Wierzbin/0")};
 

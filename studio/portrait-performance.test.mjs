@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { identityFor } from "./portrait-identity.js";
+import { identityFor } from "./core/animation/portrait-identity.js";
 import {
   DEFAULT_RELATION, DEFAULT_SETTINGS, emotionalPose, moods, reactions,
-} from "./portrait-performance.js";
+} from "./core/animation/portrait-performance.js";
 
 test("exports the lab's mood and reaction choices", () => {
   assert.deepEqual(Object.keys(moods), [

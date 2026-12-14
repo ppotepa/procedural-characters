@@ -24,22 +24,1081 @@ var ProceduralCharacters = (() => {
     createPortrait: () => createPortrait,
     createScene: () => createScene,
     frameTime: () => frameTime,
+    frameVersion: () => frameVersion,
     fxProfiles: () => fxProfiles,
+    geometryRecord: () => geometryRecord,
     idleChannels: () => channels,
     idleProfiles: () => profiles,
+    loadFrame: () => loadFrame,
     normalizeIdle: () => normalizeIdle,
     options: () => options,
     palettes: () => palettes,
     personById: () => personById,
-    processPixels: () => processPixels,
+    prepareScene: () => prepareScene,
+    processPixels: () => processPixels2,
     resolvePerson: () => resolvePerson,
     sampleFrame: () => sampleFrame,
+    sampleScene: () => sampleScene,
+    saveFrame: () => saveFrame,
+    saveScene: () => saveScene,
+    sceneVersion: () => sceneVersion,
     sheetPlan: () => sheetPlan,
     svgTarget: () => svgTarget,
     webglTarget: () => webglTarget
   });
 
-  // studio/post-palettes.js
+  // studio/core/animation/idle-profiles.js
+  var channels = Object.freeze({
+    blink: "Mruganie",
+    eyes: "Spojrzenia",
+    turn: "Obrót głowy",
+    tilt: "Przechył głowy",
+    nod: "Kiwnięcia",
+    brow: "Ruch brwi",
+    breath: "Oddech torsu",
+    echo: "Głowa przy oddechu",
+    hair: "Bezwładność włosów"
+  });
+  var profiles = Object.freeze({
+    full: "Pełny",
+    noBreath: "Bez oddechu",
+    retro: "Retro · dialog",
+    turns: "Mruganie + obrót 3D",
+    eyes: "Tylko mruganie",
+    still: "Bez ruchu"
+  });
+  var keys = Object.keys(channels);
+  var gains = (value) => Object.fromEntries(keys.map((key) => [key, value]));
+  var full = { weights: gains(1), spacing: 1, snap: false };
+  var still = { weights: gains(0), spacing: 1, snap: false };
+  var eyes = { ...still, weights: { ...still.weights, blink: 1 }, snap: true };
+  var turns = { ...eyes, weights: { ...eyes.weights, turn: 1 }, spacing: 2 };
+  var defaults = {
+    full,
+    noBreath: { ...full, weights: { ...full.weights, breath: 0, echo: 0 } },
+    retro: { ...turns, weights: { ...turns.weights, eyes: 0.55 } },
+    turns,
+    eyes,
+    still
+  };
+  var normalized = /* @__PURE__ */ new WeakSet();
+  function freeze(preset, weights, spacing, snap) {
+    const value = Object.freeze({ version: 1, preset, weights: Object.freeze(weights), spacing, snap });
+    normalized.add(value);
+    return value;
+  }
+  var presets = Object.fromEntries(Object.entries(defaults).map(([id, d]) => [id, freeze(id, d.weights, d.spacing, d.snap)]));
+  function normalizeIdle(input) {
+    if (normalized.has(input)) return input;
+    const name = typeof input === "string" ? input : input?.preset;
+    const preset = typeof name === "string" && Object.hasOwn(presets, name) ? name : "full";
+    const base = presets[preset];
+    if (!input || typeof input !== "object") return base;
+    const spacing = [1, 2, 3].includes(input.spacing) ? input.spacing : base.spacing;
+    const snap = typeof input.snap === "boolean" ? input.snap : base.snap;
+    let weights = base.weights;
+    for (const key of keys) {
+      const value = input.weights?.[key];
+      if (!Number.isFinite(value)) continue;
+      const gain2 = Math.max(0, Math.min(1, value));
+      if (gain2 === base.weights[key]) continue;
+      if (weights === base.weights) weights = { ...base.weights };
+      weights[key] = gain2;
+    }
+    if (weights === base.weights && snap === base.snap && spacing === base.spacing) return base;
+    return freeze(preset, weights, spacing, snap);
+  }
+
+  // studio/core/animation/speech-tokens.js
+  var vowels = {
+    a: "OPEN",
+    ą: "OPEN",
+    e: "WIDE",
+    ę: "WIDE",
+    i: "NARROW",
+    y: "NARROW",
+    o: "ROUND",
+    ó: "PUCKER",
+    u: "PUCKER"
+  };
+  var plDigraphs = /* @__PURE__ */ new Map([
+    ["dź", "NARROW"],
+    ["dż", "HUSH"],
+    ["ch", "NARROW"],
+    ["cz", "HUSH"],
+    ["rz", "HUSH"],
+    ["sz", "HUSH"],
+    ["dz", "NARROW"],
+    ["ż", "HUSH"],
+    ["ź", "NARROW"],
+    ["ś", "NARROW"],
+    ["ć", "NARROW"]
+  ]);
+  var enDigraphs = /* @__PURE__ */ new Map([["sh", "HUSH"], ["ch", "HUSH"], ["th", "TEETH"], ["ph", "BITE"]]);
+  var closure = /* @__PURE__ */ new Set(["m", "b", "p"]);
+  function normalizedLanguage(language) {
+    const code = String(language ?? "PL").trim().toUpperCase();
+    return code.startsWith("EN") ? "EN" : "PL";
+  }
+  function tokenize(text, language) {
+    const input = Array.from(String(text ?? "").trim().toLowerCase());
+    const tokens = [];
+    const digraphs = language === "PL" ? plDigraphs : enDigraphs;
+    for (let i = 0; i < input.length; ) {
+      if (/\s/u.test(input[i])) {
+        while (i < input.length && /\s/u.test(input[i])) i++;
+        tokens.push({ text: " ", kind: "space" });
+        continue;
+      }
+      if (/[.!?…,:;—–-]/u.test(input[i])) {
+        const start = i;
+        while (i < input.length && /[.!?…,:;—–-]/u.test(input[i])) i++;
+        const raw = input.slice(start, i).join("");
+        const sentence = /[.!?…]/u.test(raw);
+        tokens.push({ text: raw, kind: sentence ? "sentence" : "pause" });
+        continue;
+      }
+      const pair = input.slice(i, i + 2).join("");
+      if (pair.length === 2 && digraphs.has(pair)) {
+        tokens.push({ text: pair, label: digraphs.get(pair), kind: "sound" });
+        i += 2;
+        continue;
+      }
+      const letter = input[i++];
+      if (closure.has(letter)) tokens.push({ text: letter, label: "CLOSED", kind: "sound" });
+      else if (language === "PL" && letter === "w") tokens.push({ text: letter, label: "BITE", kind: "sound" });
+      else if (language === "EN" && letter === "w") tokens.push({ text: letter, label: "ROUND", kind: "sound" });
+      else if (/[fv]/u.test(letter)) tokens.push({ text: letter, label: "BITE", kind: "sound" });
+      else if (vowels[letter]) tokens.push({ text: letter, label: vowels[letter], kind: "sound" });
+      else if (/[szc]/u.test(letter)) tokens.push({ text: letter, label: "TEETH", kind: "sound" });
+      else if (letter === "l") tokens.push({ text: letter, label: "TONGUE", kind: "sound" });
+      else if (/[td]/u.test(letter)) tokens.push({ text: letter, label: "TONGUE", kind: "sound" });
+      else if (letter === "n") tokens.push({ text: letter, label: "TONGUE", kind: "sound" });
+      else tokens.push({ text: letter, label: "REST", kind: "sound" });
+    }
+    return tokens;
+  }
+
+  // studio/core/animation/activity.js
+  var target = (label, open, round = 0, jaw = open * 0.72, extras = {}) => ({
+    label,
+    open,
+    round,
+    jaw,
+    seal: 0,
+    bite: 0,
+    tongue: 0,
+    spread: 0,
+    ...extras
+  });
+  var VISEMES = Object.freeze({
+    REST: target("REST", 0, 0, 0, { seal: 0 }),
+    CLOSED: target("CLOSED", 0, 0, 0, { seal: 100 }),
+    BITE: target("BITE", 15, 0, 8, { bite: 100, spread: 12 }),
+    OPEN: target("OPEN", 88, 8, 92),
+    WIDE: target("WIDE", 44, -15, 36, { spread: 86 }),
+    NARROW: target("NARROW", 16, 20, 12, { spread: 36 }),
+    ROUND: target("ROUND", 54, 86, 40),
+    PUCKER: target("PUCKER", 25, 100, 18, { spread: 8 }),
+    HUSH: target("HUSH", 14, 58, 10, { spread: 24 }),
+    TEETH: target("TEETH", 21, -6, 13, { spread: 68 }),
+    TONGUE: target("TONGUE", 39, 5, 26, { tongue: 88 }),
+    BREATH: target("BREATH", 8, 5, 5)
+  });
+  function phraseTimeline(text, typing = false, language = "PL") {
+    const lang = normalizedLanguage(language);
+    const tokens = tokenize(text, lang);
+    const original = String(text).trim().replace(/\s+/gu, " ");
+    let offset = 0;
+    const cues = [];
+    let start = 0;
+    let wordIndex = 0;
+    const add = (ms, label, cueText, extra = {}) => {
+      const span = original.slice(offset, offset + cueText.length);
+      offset += cueText.length;
+      cues.push({ start, ms, text: span, ...VISEMES[label], ...extra });
+      start += ms;
+    };
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.kind === "space") {
+        wordIndex++;
+        add(typing ? 220 : 92, "REST", token.text, { pause: true, boundary: true, wordIndex });
+      } else if (token.kind === "sentence") {
+        add(480, "BREATH", token.text, {
+          pause: true,
+          boundary: true,
+          sentenceEnd: true,
+          wordIndex
+        });
+      } else if (token.kind === "pause") {
+        add(300, "BREATH", token.text, { pause: true, boundary: true, wordIndex });
+      } else {
+        const label = token.label;
+        const base = label === "CLOSED" ? 90 : ["OPEN", "ROUND", "PUCKER", "WIDE"].includes(label) ? 145 : 88;
+        add(typing ? 125 : base, label, token.text, {
+          pause: false,
+          wordIndex
+        });
+      }
+    }
+    if (!cues.length || !cues.at(-1).finalRelease) {
+      add(typing ? 650 : 420, "REST", "", { pause: true, boundary: true, finalRelease: true, wordIndex });
+    }
+    return { cues, duration: start, language: lang };
+  }
+  function clamp(value, min = 0, max = 100) {
+    return Math.max(min, Math.min(max, Number.isFinite(value) ? value : 0));
+  }
+  function applyViseme(pose, label, articulation = 100) {
+    const viseme = VISEMES[label] ?? VISEMES.REST;
+    const gain2 = clamp(articulation) / 100;
+    const sealed = viseme.seal === 100;
+    pose.seal = sealed ? 100 : clamp((viseme.seal ?? 0) * gain2);
+    pose.open = sealed ? 0 : clamp(viseme.open * gain2);
+    pose.round = clamp(viseme.round * gain2, -25, 100);
+    pose.jaw = sealed ? 0 : clamp(viseme.jaw * gain2);
+    pose.bite = clamp(viseme.bite * gain2);
+    pose.tongue = clamp(viseme.tongue * gain2);
+    pose.spread = clamp(viseme.spread * gain2);
+    return pose;
+  }
+  var channels2 = ["open", "round", "seal", "jaw", "spread", "tongue", "bite"];
+  function smooth(t) {
+    t = clamp(t, 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+  function activityGesture(pose, cue, local, gestures, actorIndex) {
+    const gain2 = clamp(gestures) / 100;
+    if (!gain2 || !cue.boundary) return;
+    const actor = Math.abs(Math.trunc(actorIndex) || 0);
+    const sparse = cue.sentenceEnd || (cue.wordIndex + actor) % (3 + actor % 2) === 0;
+    if (!sparse) return;
+    if (cue.ms < 150) return;
+    const durationMs = cue.ms;
+    const pulse2 = Math.sin(Math.PI * clamp(local / durationMs)) ** 2;
+    const restraint = 0.65 + actor % 4 * 0.1;
+    const signed2 = (actor % 3 - 1) * 23;
+    pose.gaze = (pose.gaze ?? 0) + signed2 * gain2 * pulse2;
+    pose.nod = (pose.nod ?? 0) + (cue.sentenceEnd ? 5 : 2.5) * gain2 * restraint * pulse2;
+    pose.cheek = (pose.cheek ?? 0) + (cue.sentenceEnd ? 11 : 4) * gain2 * restraint * pulse2;
+    pose.brow = (pose.brow ?? 0) + (cue.sentenceEnd ? 17 : 9) * gain2 * pulse2;
+  }
+  function applyActivity(pose, mode, timeline, elapsed, articulation = 100, gestures = 60, actorIndex = 0) {
+    const { cues = [], duration = 0 } = timeline ?? {};
+    if (!Number.isFinite(duration) || duration <= 0 || !cues.length) {
+      applyViseme(pose, "REST", articulation);
+      return 1;
+    }
+    const actor = Math.abs(Math.trunc(actorIndex) || 0);
+    const time = Math.max(0, Math.min(duration, Number.isFinite(elapsed) ? elapsed : 0));
+    const index = cues.findIndex((cue2) => time < cue2.start + cue2.ms);
+    const cueIndex = index < 0 ? cues.length - 1 : index;
+    const cue = cues[cueIndex];
+    const previous = cues[Math.max(0, cueIndex - 1)];
+    const local = Math.max(0, time - cue.start);
+    const raw = clamp(local / Math.max(1, cue.ms), 0, 1);
+    if (mode === "typing") {
+      const wasTyping = cueIndex > 0 && !previous.pause;
+      const focus = Number(wasTyping) + (Number(!cue.pause) - Number(wasTyping)) * smooth(local / 100);
+      pose.vertical = (pose.vertical ?? 0) + (86 - (pose.vertical ?? 0)) * focus;
+      pose.gaze = (pose.gaze ?? 0) + (24 * Math.sin(time / 370) - (pose.gaze ?? 0)) * focus;
+      pose.lids = (pose.lids ?? 0) - 24 * focus;
+      pose.tilt = (pose.tilt ?? 0) + 26 * focus;
+      pose.brow = (pose.brow ?? 0) - 12 * focus;
+      pose.nod = focus * (9 + 1.5 * Math.sin(time / 39));
+      applyViseme(pose, "REST", articulation);
+      return time / duration;
+    }
+    const baseline = { open: pose.open ?? 0, jaw: pose.jaw ?? pose.open ?? 0, round: pose.round ?? 0 };
+    const next = cues[cueIndex + 1];
+    const targetPose = (c) => c ? applyViseme({}, c.label, articulation) : baseline;
+    const lead = (c) => !c ? 0 : c.seal ? 36 : 17 + actor % 4 * 2;
+    const release = (c) => c.seal ? 0 : Math.min(60, c.ms * 0.46);
+    let from = targetPose(cue), to = from, blend = 0;
+    if (local < release(cue)) {
+      from = targetPose(cueIndex ? previous : null);
+      const ahead = cueIndex ? lead(cue) : 0;
+      blend = smooth((local + ahead) / (release(cue) + ahead));
+    } else if (next && local > cue.ms - lead(next)) {
+      to = targetPose(next);
+      blend = smooth((local - cue.ms + lead(next)) / (lead(next) + release(next)));
+    } else if (!next) {
+      to = baseline;
+      blend = smooth((raw - 0.45) / 0.55);
+    }
+    for (const key of channels2) {
+      const start = from[key] ?? 0;
+      pose[key] = start + ((to[key] ?? 0) - start) * blend;
+    }
+    activityGesture(pose, cue, local, gestures, actor);
+    return time / duration;
+  }
+
+  // studio/core/animation/emotion-presets.js
+  var freezeMap = (entries) => Object.freeze(Object.fromEntries(
+    Object.entries(entries).map(([name, pose]) => [name, Object.freeze(pose)])
+  ));
+  var moods = freezeMap({
+    "Spokój": {},
+    "Radość": { smile: 55, lids: -8 },
+    "Przygnębienie": { smile: -40, worry: 30, lids: -28, vertical: 38 },
+    "Napięcie": { worry: -28, lids: 15, smile: -22 },
+    "Nieufność": { lids: -35, asym: 28, gaze: 30 },
+    "Ciepło": { smile: 30, lids: -12 },
+    "Złość": { worry: -68, smile: -44, brow: -18 },
+    "Zakłopotanie": { asym: 48, open: 8, brow: 18 },
+    "Zmęczenie": { lids: -46, vertical: 22, tilt: 15 }
+  });
+  var reactions = freezeMap({
+    "Powitanie": { smile: 45, brow: 30 },
+    "Śmiech": { smile: 85, open: 58, lids: -55, cheek: 60 },
+    "Ulga": { smile: 32, lids: -50, worry: 24 },
+    "Zaciekawienie": { brow: 42, tilt: 50, lids: 20 },
+    "Niedowierzanie": { asym: 70, smile: -18, lids: -20 },
+    "Zaskoczenie": { brow: 65, lids: 62, open: 62, round: 85 },
+    "Troska": { worry: 60, smile: -25, tilt: -30 },
+    "Smutek": { worry: 68, smile: -65, vertical: 48 },
+    "Irytacja": { worry: -65, lids: -25, smile: -48 },
+    "Niechęć": { asym: 38, smile: -42, gaze: 48 },
+    "Wstyd": { vertical: 70, gaze: -48, cheek: 80, tilt: 32 },
+    "Wycofanie": { gaze: 64, lids: -38, vertical: 25 },
+    "Uprzejmy uśmiech": { smile: 38, gaze: 15 },
+    "Gorzka radość": { smile: 44, worry: 59, vertical: 24 }
+  });
+  var DEFAULT_SETTINGS = Object.freeze({
+    mood: "Spokój",
+    baseline: 100,
+    express: 70,
+    energy: 65,
+    stress: 10,
+    intensity: 85,
+    brow: 0,
+    worry: 0,
+    asym: 0,
+    lids: 0,
+    gaze: 0,
+    vertical: 0,
+    smile: 0,
+    open: 0,
+    round: 0,
+    cornerL: 0,
+    cornerR: 0,
+    tension: 12,
+    teeth: 75,
+    cheek: 0,
+    tilt: 0,
+    idleGain: 80,
+    blink: 45,
+    speed: 48,
+    articulation: 85,
+    jawRange: 100,
+    gestures: 65,
+    onset: 220,
+    holdMs: 700,
+    release: 650
+  });
+  var DEFAULT_RELATION = Object.freeze({ trust: 55, close: 50, mask: 10 });
+
+  // studio/core/animation/scene.js
+  function timestamp(time) {
+    if (!Number.isFinite(time) || time < 0) throw new RangeError("Time must be finite and nonnegative");
+    return time;
+  }
+  function amount(value) {
+    if (!Number.isFinite(value) || value < 0 || value > 100) throw new RangeError("Expected 0 to 100");
+    return value;
+  }
+  function resolveScene({
+    mood = "Spokój",
+    reaction = null,
+    reactionAt = 0,
+    mode = "idle",
+    text = "",
+    language = "PL",
+    activityAt = 0,
+    energy = 65,
+    stress = 10,
+    intensity = 85,
+    trust = 55,
+    close = 50,
+    mask = 10,
+    idle = true,
+    idleProfile,
+    loop = false,
+    muted = false,
+    aim: aim2 = null
+  } = {}) {
+    if (!Object.hasOwn(moods, mood)) throw new RangeError("Unknown mood " + mood);
+    if (reaction !== null && !Object.hasOwn(reactions, reaction)) throw new RangeError("Unknown reaction " + reaction);
+    if (!["idle", "typing", "speech"].includes(mode)) throw new RangeError("Unknown activity");
+    if (!["PL", "EN"].includes(language)) throw new RangeError("Unknown language");
+    if (typeof text !== "string" || mode !== "idle" && !text.trim()) throw new TypeError("Activity needs text");
+    if (aim2 !== null && (!Array.isArray(aim2) || aim2.length !== 2 || ![aim2[0], aim2[1]].every((x) => Number.isFinite(x) && Math.abs(x) <= 100))) {
+      throw new RangeError("Expected two gaze coordinates in [-100,100]");
+    }
+    timestamp(reactionAt);
+    timestamp(activityAt);
+    const timeline = mode === "idle" ? null : phraseTimeline(text, mode === "typing", language);
+    if (timeline) {
+      timeline.cues.forEach(Object.freeze);
+      Object.freeze(timeline.cues);
+      Object.freeze(timeline);
+    }
+    const { onset, holdMs, release } = DEFAULT_SETTINGS;
+    const duration = Math.max(
+      timeline ? activityAt + timeline.duration : 0,
+      reaction ? reactionAt + onset + holdMs + release : 0
+    );
+    return Object.freeze({
+      settings: Object.freeze({ mood, energy: amount(energy), stress: amount(stress), intensity: amount(intensity) }),
+      relation: Object.freeze({ trust: amount(trust), close: amount(close), mask: amount(mask) }),
+      reaction,
+      reactionAt,
+      activityAt,
+      mode,
+      timeline,
+      duration,
+      idle: !!idle,
+      idleProfile: normalizeIdle(idleProfile),
+      loop: !!loop,
+      muted: !!muted,
+      aim: aim2 && Object.freeze([...aim2])
+    });
+  }
+  var sceneVersion = 1;
+  function sceneSettings(input) {
+    if (input === void 0) return {};
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new TypeError("Expected scene settings");
+    }
+    if (!Object.hasOwn(input, "version")) return input;
+    if (input.version !== sceneVersion) throw new RangeError("Unsupported scene version " + input.version);
+    if (!input.scene || typeof input.scene !== "object" || Array.isArray(input.scene)) {
+      throw new TypeError("Expected scene settings in versioned record");
+    }
+    return input.scene;
+  }
+  function createScene(input) {
+    return resolveScene(sceneSettings(input));
+  }
+  function saveScene(input) {
+    const settings = sceneSettings(input);
+    const scene = resolveScene(settings);
+    return {
+      version: sceneVersion,
+      scene: {
+        ...scene.settings,
+        ...scene.relation,
+        mode: scene.mode,
+        text: settings.text ?? "",
+        language: settings.language ?? "PL",
+        reaction: scene.reaction,
+        reactionAt: scene.reactionAt,
+        activityAt: scene.activityAt,
+        idle: scene.idle,
+        idleProfile: scene.idleProfile,
+        loop: scene.loop,
+        muted: scene.muted,
+        aim: scene.aim
+      }
+    };
+  }
+
+  // studio/core/animation/frame-record.js
+  var frameVersion = 1;
+  function loadFrame(record) {
+    if (!record || typeof record !== "object" || Array.isArray(record)) {
+      throw new TypeError("Expected a frame record");
+    }
+    if (Object.hasOwn(record, "version") && record.version !== frameVersion) {
+      throw new RangeError("Unsupported frame version " + record.version);
+    }
+    timestamp(record.timeMs);
+    if (!record.person?.id || !record.pose || typeof record.pose !== "object" || Array.isArray(record.pose)) {
+      throw new TypeError("Expected a resolved person and pose");
+    }
+    return record;
+  }
+  function saveFrame(frame3, { idleProfile, stepMs, view, postFX, retro } = {}) {
+    const { person, timeMs, pose } = loadFrame(frame3);
+    return { version: frameVersion, person, timeMs, pose, idleProfile, stepMs, view, postFX, retro };
+  }
+
+  // studio/core/animation/hair-motion.js
+  var delays = [0, 80, 170, 270, 390, 540];
+  var gain = [1, 0.72, 0.16, -0.19, -0.065];
+  var settle = delays.at(-1);
+  function hairSwing(at, [yaw, pitch] = [0, 0]) {
+    let prev = at(0);
+    for (let i = 0; i < gain.length; i++) {
+      const next = at(delays[i + 1]);
+      yaw += (next[0] - prev[0]) * gain[i];
+      pitch += (next[1] - prev[1]) * gain[i];
+      prev = next;
+    }
+    return [0.081 * Math.tanh(yaw * 0.19), 0.047 * Math.tanh(pitch * 0.25)];
+  }
+  function poseHairSwing(at, { weight = 1, turn, impulse } = {}) {
+    if (!weight && !turn && !impulse?.some(Boolean)) return [0, 0];
+    const yaw = (ago) => turn?.(ago) ?? 0;
+    const manual = () => hairSwing((ago) => [yaw(ago), 0], impulse);
+    if (!weight) return manual();
+    const combined = hairSwing((ago) => {
+      const pose = at(ago);
+      return [yaw(ago) + pose.followYaw, pose.followPitch + (pose.nod ?? 0) * 0.32];
+    }, impulse);
+    if (weight === 1) return combined;
+    if (!turn && !impulse?.some(Boolean)) return combined.map((value) => value * weight);
+    return manual().map((value, index) => value + (combined[index] - value) * weight);
+  }
+
+  // studio/core/character/random.js
+  function hashKey(key) {
+    let state = 2166136261;
+    for (const char of key) {
+      state ^= char.codePointAt(0);
+      state = Math.imul(state, 16777619);
+    }
+    return state >>> 0 || 1831565813;
+  }
+  function randomSource(key) {
+    return stream(hashKey(key));
+  }
+  function stream(seed) {
+    let state = seed >>> 0;
+    return () => {
+      state += 1831565813;
+      let value = state;
+      value = Math.imul(value ^ value >>> 15, value | 1);
+      value ^= value + Math.imul(value ^ value >>> 7, value | 61);
+      return ((value ^ value >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  // studio/core/animation/human-attention.js
+  var smooth2 = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+  function attentionAt(identity, timeMs, spacing = 1) {
+    const neutral2 = { gaze: 0, vertical: 0, yaw: 0, pitch: 0 };
+    if (!Number.isFinite(timeMs) || timeMs <= 0) return neutral2;
+    const period = (3650 + identity.phase * 480) * spacing;
+    const slot = Math.floor(timeMs / period);
+    const rand = randomSource("attention/" + identity.phase + "/" + slot);
+    const t = timeMs - slot * period - 550 - 1430 * rand();
+    const hold = 440 + 575 * rand();
+    if (t <= 0 || t >= hold + 525) return neutral2;
+    const first = randomSource("side/" + identity.phase + "/" + Math.floor(slot / 3))() < 0.5 ? -1 : 1;
+    const sign = slot % 3 === 2 ? rand() < 0.5 ? -1 : 1 : slot % 3 === 0 ? first : -first;
+    const horizontal = sign * (slot % 3 === 0 ? 73 + 5 * rand() : 28 + 43 * rand());
+    const vertical = rand() * 45 - 18;
+    const shift = 68 + rand() * 39, release = 78 + rand() * 38;
+    const eyes2 = smooth2(t / shift) * (1 - smooth2((t - hold) / release));
+    const delay = 110 + 55 * rand();
+    const turn = smooth2((t - delay) / 247) * (1 - smooth2((t - hold - delay) / 355));
+    const yaw = turn * horizontal * 0.038;
+    const pitch = turn * vertical * 0.044;
+    return { gaze: horizontal * eyes2 - yaw * 4, vertical: vertical * eyes2 - pitch * 6, yaw, pitch };
+  }
+
+  // studio/core/character/identity.js
+  var clamp2 = (value, min, max) => Math.min(max, Math.max(min, value));
+  var centered = (random) => random() + random() + random() - 1.5;
+  function identityFor(key) {
+    if (typeof key !== "string" || !key.trim()) throw new TypeError("actor key must be a nonempty string");
+    const random = randomSource(key);
+    const signed2 = (range) => clamp2(centered(random) * range, -range, range);
+    return Object.freeze({
+      spacing: signed2(9),
+      eyeY: signed2(8),
+      eyeSkew: signed2(3),
+      eyeWidth: clamp2(0.99 + signed2(0.13), 0.86, 1.12),
+      lidSkew: signed2(8),
+      noseY: signed2(6),
+      noseX: signed2(3),
+      noseWidth: clamp2(1.005 + signed2(0.15), 0.85, 1.16),
+      mouthY: clamp2(centered(random) * 6.5 - 0.5, -7, 6),
+      mouthWidth: clamp2(1.005 + signed2(0.18), 0.82, 1.19),
+      jawWidth: clamp2(1 + signed2(0.07), 0.93, 1.07),
+      smile: signed2(22),
+      lids: signed2(20) * 0.875 - 2.5,
+      brow: signed2(16),
+      asym: signed2(16),
+      corner: signed2(20),
+      phase: random()
+    });
+  }
+
+  // studio/core/animation/portrait-identity.js
+  var clamp3 = (value, min, max) => Math.min(max, Math.max(min, value));
+  var between = (random, min, max) => min + random() * (max - min);
+  var ease = (value) => {
+    const t = clamp3(value, 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  var schedules = /* @__PURE__ */ new WeakMap();
+  function makeSchedule(identity, kind) {
+    const seed = hashKey(`${identity.phase.toFixed(8)}:${kind}`);
+    const random = stream(seed);
+    const entries = [];
+    let cursor = 0;
+    const count = 24;
+    for (let i = 0; i < count; i++) {
+      const interval = kind === "blink" ? between(random, 2850, 5100) : between(random, 2850, 6250);
+      const duration = kind === "blink" ? between(random, 115, 175) : between(random, 380, 920);
+      const target2 = kind === "blink" ? 1 : (random() < 0.5 ? -1 : 1) * between(random, 8, 24);
+      const vertical = kind === "blink" ? 0 : between(random, -12, 12);
+      cursor += interval;
+      const accent = kind === "blink" ? cursor + blinkAccent(duration) : void 0;
+      entries.push({ start: cursor, duration, target: target2, vertical, accent });
+    }
+    const cycle = cursor + between(random, 2800, 5100);
+    return { cycle, entries };
+  }
+  function scheduleFor(identity, kind) {
+    if (!schedules.has(identity)) {
+      schedules.set(identity, { blink: makeSchedule(identity, "blink"), focus: makeSchedule(identity, "focus") });
+    }
+    return schedules.get(identity)[kind];
+  }
+  function sampleSchedule(identity, time, kind, spacing = 1) {
+    const schedule = scheduleFor(identity, kind);
+    const cycle = schedule.cycle * spacing;
+    const local = (time + identity.phase * cycle) % cycle;
+    for (const entry of schedule.entries) {
+      const start = entry.start * spacing;
+      if (local < start) break;
+      if (local <= start + entry.duration) return { ...entry, local: local - start };
+    }
+  }
+  function pulse(local, duration, attack, release) {
+    if (local < 0 || local > duration) return 0;
+    return ease(local / attack) * (1 - ease((local - (duration - release)) / release));
+  }
+  function blinkAccent(duration) {
+    let low = 0, high = 44;
+    for (let i = 0; i < 36; i++) {
+      const mid = (low + high) / 2;
+      if (pulse(mid, duration, 44, 80) < 0.8) low = mid;
+      else high = mid;
+    }
+    return high;
+  }
+  function snappedBlink(identity, time, blinkSpeed, stepMs) {
+    const { cycle, entries } = scheduleFor(identity, "blink");
+    const phase = identity.phase * cycle;
+    const start = Math.max(0, time - stepMs / 2) * blinkSpeed + phase;
+    const end = (time + stepMs / 2) * blinkSpeed + phase;
+    const local = start % cycle;
+    const limit = local + end - start;
+    const margin = 4 * Number.EPSILON * end;
+    return Number(entries.some(({ accent }) => accent >= local - margin && accent < limit - margin || accent + cycle < limit - margin));
+  }
+  function idleAt(identity, elapsedMs, blinkSpeed = 1, spacing = 1) {
+    if (!identity || typeof identity !== "object" || !Number.isFinite(elapsedMs)) {
+      throw new TypeError("idleAt needs an identity and a finite elapsed time");
+    }
+    const time = Math.max(0, elapsedMs);
+    const breathPhase = 2 * Math.PI * time / (3650 + identity.phase * 1150) + identity.phase * Math.PI * 2;
+    const breath = 2.45 * Math.sin(breathPhase) + 0.45 * Math.sin(breathPhase * 2.07 + 0.4);
+    const blinkSchedule = sampleSchedule(identity, time * blinkSpeed, "blink");
+    const blink = blinkSchedule ? pulse(blinkSchedule.local, blinkSchedule.duration, 44, 80) : 0;
+    const focusSchedule = sampleSchedule(identity, time, "focus", spacing);
+    const focus = focusSchedule ? pulse(focusSchedule.local, focusSchedule.duration, 160, 260) : 0;
+    const targetGaze = focusSchedule?.target ?? 0;
+    const targetVertical = focusSchedule?.vertical ?? 0;
+    const gentleDrift = Math.sin(time / 1900 + identity.phase * Math.PI * 2) * 3.2;
+    return {
+      blink: clamp3(blink, 0, 1),
+      gaze: clamp3(gentleDrift + targetGaze * focus, -30, 30),
+      vertical: clamp3(targetVertical * focus + Math.sin(time / 5100 + identity.phase) * 2, -30, 30),
+      tilt: clamp3(Math.sin(time / 2300 + identity.phase * 6) * 6 + targetGaze * focus * 0.22, -12, 12),
+      nod: clamp3((blink * 1.3 + focus * targetVertical * 0.16) * Math.sin(time / 440 + identity.phase * 4), -3, 3),
+      brow: clamp3(Math.sin(time / 5900 + identity.phase * 3) * 2.7 + focus * targetGaze * 0.1, -5, 5),
+      breath: clamp3(breath, -3, 3)
+    };
+  }
+  function perform(pose, identity, time = null, {
+    expression = 1,
+    motion = 1,
+    blinkSpeed = 1,
+    mode = "idle",
+    idleProfile,
+    stepMs = 0,
+    motionRate = 1
+  } = {}) {
+    const offset = (key, value) => {
+      pose[key] = clamp3((pose[key] ?? 0) + value, -100, 100);
+    };
+    for (const key of ["smile", "lids", "brow", "asym"]) {
+      offset(key, identity[key] * expression);
+    }
+    offset("cornerL", identity.corner * expression);
+    offset("cornerR", -identity.corner * expression);
+    pose.blink = 0;
+    if (time === null || !motion) return pose;
+    const { weights, spacing, snap } = normalizeIdle(idleProfile);
+    const idle = idleAt(identity, time, blinkSpeed, spacing);
+    const attention = mode === "typing" ? 0.16 : mode === "speech" ? 0.55 : 1;
+    for (const key of ["gaze", "vertical", "tilt", "brow"]) {
+      const weight = weights[key === "gaze" || key === "vertical" ? "eyes" : key];
+      if (weight) offset(key, idle[key] * motion * attention * weight);
+    }
+    if (weights.breath) {
+      const breath = idle.breath * motion * weights.breath;
+      pose.breath = pose.breath === void 0 ? breath : pose.breath + breath;
+    }
+    if (weights.nod || weights.echo) {
+      offset("nod", (idle.nod * attention * weights.nod + idle.breath * 0.42 * weights.echo) * motion);
+    }
+    if (weights.blink) {
+      const stepped = snap && stepMs >= 1e3 / 12 && stepMs <= 1e3 / 4 && blinkSpeed > 0 && Number.isFinite(blinkSpeed);
+      const blink = stepped ? snappedBlink(identity, Math.max(0, time), blinkSpeed, stepMs * motionRate) : idle.blink;
+      pose.blink = blink * weights.blink;
+    }
+    return pose;
+  }
+
+  // studio/core/animation/portrait-performance.js
+  var channels3 = [
+    ["brow", -100],
+    ["worry", -100],
+    ["asym", -100],
+    ["lids", -100],
+    ["gaze", -100],
+    ["vertical", -100],
+    ["smile", -100],
+    ["open", 0],
+    ["round", 0],
+    ["cornerL", -100],
+    ["cornerR", -100],
+    ["tension", 0],
+    ["teeth", 0],
+    ["cheek", 0],
+    ["tilt", -100]
+  ];
+  var clamp4 = (value, min, max) => Math.min(max, Math.max(min, value));
+  var smoothstep = (value) => {
+    const t = clamp4(value, 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  var signatures = /* @__PURE__ */ new WeakMap();
+  var neutral = { eye: 1, mouth: 1, body: 1, linger: 0 };
+  function timing(identity) {
+    if (!identity) return neutral;
+    if (!signatures.has(identity)) {
+      const sample = randomSource("reaction/" + identity.phase);
+      signatures.set(identity, {
+        eye: 0.68 + 0.52 * sample(),
+        mouth: 0.8 + 0.5 * sample(),
+        body: 0.76 + 0.47 * sample(),
+        linger: sample() - 0.5
+      });
+    }
+    return signatures.get(identity);
+  }
+  function reactionMix(elapsedMs, settings, key, signature) {
+    if (elapsedMs === Infinity) return 1;
+    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return 0;
+    if (elapsedMs >= settings.onset + settings.holdMs + settings.release) return 0;
+    const eye2 = ["brow", "worry", "asym", "lids", "gaze", "vertical"].includes(key);
+    const mouth3 = ["smile", "open", "round", "cornerL", "cornerR", "tension", "teeth"].includes(key);
+    const start = mouth3 ? 18 * signature.mouth : 0;
+    const onsetScale = eye2 ? 0.86 * signature.eye : mouth3 ? signature.mouth : 0.93 * signature.body;
+    const riseTime = Math.min(settings.onset * onsetScale, settings.onset + settings.holdMs * 0.45 - start);
+    const rise = smoothstep((elapsedMs - start) / Math.max(1, riseTime));
+    const releaseDelay = Math.max(
+      -settings.holdMs * 0.45,
+      (eye2 ? -8 : mouth3 ? 18 : 8) + signature.linger * settings.release * 0.38
+    );
+    const releaseAt = settings.onset + settings.holdMs + releaseDelay;
+    const fall = 1 - smoothstep((elapsedMs - releaseAt) / Math.max(1, settings.release - releaseDelay));
+    return clamp4(Math.min(rise, fall), 0, 1);
+  }
+  function emotionalPose(settings = {}, relation = {}, reactionName = "Powitanie", elapsedMs = null, identity) {
+    const s = { ...DEFAULT_SETTINGS, ...settings };
+    const r = { ...DEFAULT_RELATION, ...relation };
+    const mood = moods[s.mood] ?? {};
+    const reaction = reactions[reactionName] ?? {};
+    const gain2 = s.express / 70 * (1 - r.mask / 115);
+    const signature = timing(identity);
+    const pose = {};
+    for (const [key, min] of channels3) {
+      const accent = reactionMix(elapsedMs, s, key, signature) * s.intensity / 100 * (0.65 + r.trust * 5e-3);
+      const emotion = (mood[key] ?? 0) + accent * (reaction[key] ?? 0);
+      pose[key] = clamp4(s[key] + gain2 * emotion, min, 100);
+    }
+    pose.smile = clamp4(pose.smile + (r.close - 50) * 0.29 - s.stress * 0.09, -100, 100);
+    pose.lids = clamp4(pose.lids + (s.energy - 65) * 0.45, -100, 100);
+    pose.worry = clamp4(pose.worry - s.stress * 0.25, -100, 100);
+    pose.gaze = clamp4(pose.gaze + (50 - r.trust) * 0.28, -100, 100);
+    return pose;
+  }
+
+  // studio/core/animation/human-performance.js
+  function expressionAt(emotion, time, transition) {
+    const target2 = moods[emotion] ?? reactions[emotion] ?? {};
+    if (!transition || time === null || time >= transition.start + 460) return { ...target2 };
+    if (time <= transition.start) return { ...transition.from };
+    const from = transition.from, result = {};
+    for (const key of /* @__PURE__ */ new Set([...Object.keys(from), ...Object.keys(target2)])) {
+      const eye2 = key === "gaze" || key === "vertical";
+      const brow3 = key === "worry" || key === "asym" || key === "brow" || key === "lids";
+      const delay = eye2 ? 0 : brow3 ? 25 : 65;
+      const duration = eye2 ? 140 : brow3 ? 265 : 395;
+      const t = Math.max(0, Math.min(1, (time - transition.start - delay) / duration));
+      const s = t * t * (3 - 2 * t);
+      result[key] = (from[key] ?? 0) * (1 - s) + (target2[key] ?? 0) * s;
+    }
+    return result;
+  }
+  function freezeFrame(person, timeMs, pose) {
+    const resolved = { ...pose };
+    if (pose.hairSwing) resolved.hairSwing = Object.freeze([...pose.hairSwing]);
+    if (pose.target) resolved.target = Object.freeze([...pose.target]);
+    return Object.freeze({ person, timeMs, pose: Object.freeze(resolved) });
+  }
+  function scenePose(person, scene, timeMs, idleProfile, stepMs) {
+    const { settings, relation, reaction, reactionAt, activityAt, idle } = scene;
+    const age = timestamp(timeMs) - reactionAt;
+    const base = emotionalPose(settings, relation, reaction ?? "Powitanie", reaction && age >= 0 ? age : null, person.identity);
+    const pose = samplePerformance(person, {
+      ...scene,
+      base,
+      time: idle ? timeMs : null,
+      activityTime: timeMs - activityAt,
+      idleProfile,
+      stepMs
+    });
+    return pose;
+  }
+  function sampleFrame(person, scene, timeMs, { stepMs = 0 } = {}) {
+    const idleProfile = normalizeIdle(scene.idleProfile);
+    const pose = scenePose(person, scene, timeMs, idleProfile, stepMs);
+    if (scene.idle) {
+      pose.hairSwing = poseHairSwing(
+        (ago) => ago ? scenePose(person, scene, Math.max(0, timeMs - ago), idleProfile, stepMs) : pose,
+        { weight: idleProfile.weights.hair }
+      );
+    }
+    return freezeFrame(person, timeMs, pose);
+  }
+  var signed = (value) => Math.max(-100, Math.min(100, value));
+  function samplePerformance(person, {
+    emotion,
+    transition,
+    base,
+    mode = "idle",
+    timeline,
+    time = null,
+    activityTime = time ?? 0,
+    actor = person.actorIndex ?? 0,
+    loop = false,
+    muted = false,
+    open = -1,
+    aim: aim2 = null,
+    adjustments = {},
+    viseme = "AUTO",
+    articulation = 100,
+    gestures = 65,
+    jawRange = 100,
+    expression = 1,
+    motion = 1,
+    blinkSpeed = 1,
+    idle = true,
+    idleProfile,
+    stepMs = 0,
+    motionRate = 1
+  } = {}) {
+    const pose = base ? { ...base } : expressionAt(emotion, time, transition);
+    const active = timeline && mode !== "idle" && !(muted && mode === "speech") && activityTime >= 0 && (loop || activityTime < timeline.duration);
+    if (!active) mode = "idle";
+    if (active) {
+      applyActivity(pose, mode, timeline, activityTime % timeline.duration, articulation, gestures, actor);
+    } else if (viseme !== "AUTO") {
+      applyViseme(pose, viseme, articulation);
+    } else if (open >= 0) {
+      pose.open = pose.jaw = open;
+    }
+    pose.open ??= 0;
+    pose.jaw = Math.max(0, Math.min(100, (pose.jaw ?? pose.open) * (jawRange / 100)));
+    if (pose.seal === 100) pose.open = pose.jaw = 0;
+    const intentX = pose.gaze ?? 0, intentY = pose.vertical ?? 0;
+    const profile = normalizeIdle(idleProfile);
+    const idleTime = idle ? time : null;
+    perform(pose, person.identity, idleTime, { mode, expression, motion, blinkSpeed, idleProfile: profile, stepMs, motionRate });
+    for (const key of ["cornerL", "cornerR", "cheekL", "cheekR"]) {
+      if (!adjustments[key]) continue;
+      const cheek = key.startsWith("cheek");
+      const amount2 = (pose[key] ?? (cheek ? pose.cheek : 0) ?? 0) + adjustments[key];
+      pose[key] = Math.max(cheek ? 0 : -100, Math.min(100, amount2));
+    }
+    const focus = attentionAt(person.identity, idleTime, profile.spacing);
+    const attention = motion * (mode === "typing" ? 0.09 : mode === "speech" ? 0.52 : 1);
+    const manual = mode === "typing" ? null : aim2;
+    const { eyes: eyes2, turn } = profile.weights;
+    pose.gaze = manual?.[0] ?? signed(intentX + focus.gaze * attention * eyes2);
+    pose.vertical = manual?.[1] ?? signed(intentY + focus.vertical * attention * eyes2);
+    pose.followYaw = manual || !turn ? 0 : focus.yaw * attention * turn;
+    pose.followPitch = manual || !turn ? 0 : focus.pitch * attention * turn;
+    pose.lids = signed(pose.lids);
+    pose.tilt = signed(pose.tilt ?? 0);
+    return pose;
+  }
+
+  // studio/core/pixel/stabilize.js
+  function stabilize(source, output, regions, reference, strength, width) {
+    if (!strength) return;
+    const { raw, printed, parts } = reference;
+    for (let p = 0; p < regions.length; p++) {
+      const region = regions[p], i = p * 4;
+      if (region === 1 || region !== parts[p] || !output[i + 3] || output[i + 3] !== printed[i + 3]) continue;
+      let tolerance = region === 2 ? 24 : region === 0 ? 7 : 11;
+      const delta = Math.max(
+        Math.abs(source[i] - raw[i]),
+        Math.abs(source[i + 1] - raw[i + 1]),
+        Math.abs(source[i + 2] - raw[i + 2]),
+        Math.abs(source[i + 3] - raw[i + 3]) * 0.4
+      );
+      if (region === 2 && delta > tolerance * strength / 100) {
+        let gradient2 = 0;
+        for (const q of [p - width, p + width]) if (parts[q] === 2) {
+          for (let c = 0; c < 3; c++) gradient2 = Math.max(gradient2, Math.abs(raw[i + c] - raw[q * 4 + c]));
+        }
+        tolerance += Math.min(62, gradient2 * 0.78);
+      }
+      if (delta > tolerance * strength / 100) continue;
+      output[i] = printed[i];
+      output[i + 1] = printed[i + 1];
+      output[i + 2] = printed[i + 2];
+    }
+  }
+
+  // rust/material-ids.json
+  var material_ids_default = [
+    "skin",
+    "sclera",
+    "iris",
+    "pupil",
+    "brow",
+    "crease",
+    "wet",
+    "fabric",
+    "trim",
+    "upper",
+    "lower",
+    "mouth",
+    "teeth",
+    "tongue",
+    "hair",
+    "frame",
+    "hat",
+    "nostril"
+  ];
+
+  // studio/core/pixel/material-ids.js
+  var materials = Object.freeze([...material_ids_default]);
+  var ids = Object.freeze(Object.fromEntries(materials.map((key, i) => [key, i])));
+
+  // studio/core/pixel/features.js
+  var { sclera, iris, pupil, brow, crease, fabric, trim, upper, lower, mouth, teeth, hair, frame, hat, nostril } = ids;
+  function sampleCount(size3) {
+    return size3 <= 48 ? 7 : size3 <= 96 ? 5 : size3 <= 192 ? 3 : 1;
+  }
+  function featureMap(kinds, size3, samples) {
+    const side = size3 * samples, count = size3 * size3;
+    const coverage = () => new Float32Array(count);
+    const rims = coverage(), lips = coverage(), dark = coverage(), light = coverage();
+    const regions = new Uint8Array(count);
+    const weights = Array.from({ length: samples }, (_, i) => 1 - Math.abs((i + 0.5) / samples - 0.5) * 1.5);
+    const total = weights.reduce((a, b) => a + b) ** 2;
+    const bins = new Float32Array(materials.length);
+    for (let y = 0; y < size3; y++) for (let x = 0; x < size3; x++) {
+      bins.fill(0);
+      for (let v = 0; v < samples; v++) {
+        const start = (y * samples + v) * side + x * samples;
+        for (let u = 0; u < samples; u++) bins[kinds[start + u]] += weights[u] * weights[v] / total;
+      }
+      const i = y * size3 + x;
+      rims[i] = bins[frame];
+      lips[i] = bins[upper];
+      dark[i] = Math.max(
+        bins[pupil] * 2 + bins[iris] * 0.65,
+        bins[brow] * 0.62,
+        bins[crease] * 1.4,
+        bins[nostril] * 2.2,
+        bins[mouth] * 1.4
+      );
+      light[i] = Math.max(bins[sclera] * 1.9, bins[teeth] * 1.35, bins[lower] * 0.35);
+      if (dark[i] + light[i] + rims[i] + lips[i] > 0.025) regions[i] = 1;
+      else if (bins[fabric] + bins[trim] > 0.5) regions[i] = 2;
+      else if (bins[hair] > 0.5) regions[i] = 3;
+      else if (bins[hat] > 0.5) regions[i] = 4;
+    }
+    const ink3 = coverage(), lift = coverage();
+    for (let i = 0; i < count; i++) {
+      const x = i % size3;
+      const l = x ? i - 1 : i, r = x < size3 - 1 ? i + 1 : i, u = i >= size3 ? i - size3 : i, d = i + size3 < count ? i + size3 : i;
+      const edge = rims[i];
+      const ridge = edge > rims[l] && edge >= rims[r] || edge > rims[u] && edge >= rims[d];
+      if (edge > 0.44 || ridge && edge > 0.115) {
+        ink3[i] = 1;
+      } else if (lips[i] > 0.13 && lips[i] > lips[u] && lips[i] >= lips[d]) {
+        ink3[i] = 0.93;
+      } else if (dark[i] > 0.19 && dark[i] >= light[i] * 0.72) {
+        ink3[i] = Math.min(0.94, dark[i] * 1.22);
+      } else if (light[i] > 0.16) {
+        lift[i] = Math.min(1, light[i]);
+      } else if (Math.max(rims[l], rims[r], rims[u], rims[d]) > 0.24) {
+        lift[i] = regions[i] === 3 ? 0.16 : 0.32;
+      } else if (regions[i] === 3 || regions[i] === 4) {
+        if ([l, r, u, d].some((j) => regions[j] !== regions[i])) ink3[i] = 0.25;
+      }
+    }
+    return { ink: ink3, lift, regions };
+  }
+
+  // studio/core/pixel/contours.js
+  var unit = (value) => Math.max(0, Math.min(1, value));
+  var luma = (data, i) => 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+  function contours({ width, height, data }, depth, cutoff) {
+    const size3 = width * height;
+    const shade = new Float32Array(size3), detail = new Float32Array(size3);
+    const light = new Float32Array(size3);
+    for (let i = 0; i < size3; i++) light[i] = luma(data, i * 4);
+    const depthStep = Math.max(5, 1200 / width);
+    const neighbors = new Int32Array(4);
+    for (let i = 0; i < size3; i++) {
+      if (data[i * 4 + 3] < cutoff) continue;
+      const x = i % width;
+      const left = x ? i - 1 : i, right = x + 1 < width ? i + 1 : i;
+      const up = i >= width ? i - width : i, down = i + width < size3 ? i + width : i;
+      let rim = 0, contrast = 0, sum = 0;
+      neighbors[0] = left;
+      neighbors[1] = right;
+      neighbors[2] = up;
+      neighbors[3] = down;
+      for (let side = 0; side < 4; side++) {
+        const j = neighbors[side];
+        if (data[j * 4 + 3] < cutoff) {
+          rim = 1;
+          continue;
+        }
+        const delta = light[i] - light[j];
+        sum += delta;
+        contrast = Math.max(contrast, Math.abs(delta));
+      }
+      if (depth && Number.isFinite(depth[i])) {
+        const dx = 2 * depth[i] - depth[left] - depth[right];
+        const dy = 2 * depth[i] - depth[up] - depth[down];
+        rim = Math.max(rim, unit((Math.max(dx || 0, dy || 0) / depthStep - 1) * 0.55));
+      }
+      detail[i] = Math.max(rim, unit((contrast - 10) / 60));
+      shade[i] = Math.max(-65, Math.min(18, sum * 0.22)) - rim * (16 + 0.29 * light[i]);
+    }
+    return { shade, detail };
+  }
+
+  // studio/core/pixel/palette-catalog.js
   var palettes = {
     vga: [
       "#141326",
@@ -146,6 +1205,8 @@ var ProceduralCharacters = (() => {
     cga4: ["#000000", "#55FFFF", "#FF55FF", "#FFFFFF"],
     tri3: ["#182238", "#B57158", "#FFE7B0"]
   };
+
+  // studio/core/pixel/post-palettes.js
   var linear = Float64Array.from({ length: 256 }, (_, i) => {
     const c = i / 255;
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -180,11 +1241,26 @@ var ProceduralCharacters = (() => {
     }
     const warm = ["cga4", "tri3"].includes(name) ? colors3 : colors3.filter(({ rgb: [r, g, b] }) => g <= r + 4 && b <= r + 24);
     for (const base of warm) base.warmPairs = base.pairs.filter((p) => warm.includes(p.other));
+    if (grayscale) colors3.sort((a, b) => a.L - b.L);
     return { colors: colors3, warm, grayscale };
   }
   var colorTables = new Map(Object.entries(palettes).map(([name, swatches]) => [name, prepare(name, swatches)]));
+  function rampColor(colors3, L, threshold, strength) {
+    let i = 0;
+    while (i + 1 < colors3.length && L > colors3[i + 1].L) i++;
+    const low = colors3[i], high = colors3[i + 1];
+    if (!high || L <= low.L) return low.rgb;
+    const upper3 = L - low.L > high.L - L;
+    const base = upper3 ? high : low, other = upper3 ? low : high;
+    if (!strength) return base.rgb;
+    const delta = other.L - base.L, length2 = delta * delta;
+    const dot = (L - base.L) * delta, ratio = dot / length2;
+    const rank = upper3 ? 1 - threshold : threshold;
+    return dot * ratio > 0.035 * length2 && ratio > 0.5 + (rank - 0.5) * strength ? other.rgb : base.rgb;
+  }
   function paletteColor(table, point, r, g, b, threshold, strength, warm) {
     const { L, a, b: blue2 } = coordinates(point, r, g, b, table.grayscale);
+    if (table.grayscale) return rampColor(table.colors, L, threshold, strength);
     let base, distance = Infinity;
     for (const color of warm ? table.warm : table.colors) {
       const d = (L - color.L) ** 2 + (a - color.a) ** 2 + (blue2 - color.b) ** 2;
@@ -210,9 +1286,11 @@ var ProceduralCharacters = (() => {
     return choice.rgb;
   }
 
-  // studio/post-patterns.js
-  var bayer2 = [0, 2, 3, 1];
-  var bayer4 = [
+  // rust/dither/bayer2.json
+  var bayer2_default = [0, 2, 3, 1];
+
+  // rust/dither/bayer4.json
+  var bayer4_default = [
     0,
     8,
     2,
@@ -230,7 +1308,9 @@ var ProceduralCharacters = (() => {
     13,
     5
   ];
-  var psx = [
+
+  // rust/dither/psx.json
+  var psx_default = [
     -4,
     0,
     -3,
@@ -248,6 +1328,8 @@ var ProceduralCharacters = (() => {
     2,
     -2
   ];
+
+  // studio/core/pixel/post-patterns.js
   function blueRanks() {
     const count = 32 * 32, initial = 100;
     const mask = new Uint8Array(count), density = new Float64Array(count);
@@ -306,50 +1388,39 @@ var ProceduralCharacters = (() => {
   }
   var blue;
   var patterns = {
-    bayer2: (x, y) => (bayer2[(y & 1) * 2 + (x & 1)] + 0.5) / 4,
-    bayer: (x, y) => (bayer4[(y & 3) * 4 + (x & 3)] + 0.5) / 16,
+    bayer2: (x, y) => (bayer2_default[(y & 1) * 2 + (x & 1)] + 0.5) / 4,
+    bayer: (x, y) => (bayer4_default[(y & 3) * 4 + (x & 3)] + 0.5) / 16,
     blue: (x, y) => ((blue ??= blueRanks())[(y & 31) * 32 + (x & 31)] + 0.5) / 1024
   };
   function psxOffset(x, y) {
-    return psx[(y & 3) * 4 + (x & 3)];
+    return psx_default[(y & 3) * 4 + (x & 3)];
   }
 
-  // studio/post-pixels.js
-  var clamp = (value) => Math.max(0, Math.min(255, value));
-  var unit = (value) => Math.max(0, Math.min(1, value));
-  var luma = (data, i) => 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-  function contours({ width, height, data }, depth, cutoff) {
-    const size3 = width * height;
-    const shade = new Float32Array(size3), detail = new Float32Array(size3);
-    const light = Float32Array.from({ length: size3 }, (_, i) => luma(data, i * 4));
-    const depthStep = Math.max(5, 1200 / width);
-    for (let i = 0; i < size3; i++) {
-      if (data[i * 4 + 3] < cutoff) continue;
-      const x = i % width;
-      const left = x ? i - 1 : i, right = x + 1 < width ? i + 1 : i;
-      const up = i >= width ? i - width : i, down = i + width < size3 ? i + width : i;
-      let rim = 0, contrast = 0, sum = 0;
-      for (const j of [left, right, up, down]) {
-        if (data[j * 4 + 3] < cutoff) {
-          rim = 1;
-          continue;
-        }
-        const delta = light[i] - light[j];
-        sum += delta;
-        contrast = Math.max(contrast, Math.abs(delta));
-      }
-      if (depth && Number.isFinite(depth[i])) {
-        const dx = 2 * depth[i] - depth[left] - depth[right];
-        const dy = 2 * depth[i] - depth[up] - depth[down];
-        rim = Math.max(rim, unit((Math.max(dx || 0, dy || 0) / depthStep - 1) * 0.55));
-      }
-      detail[i] = Math.max(rim, unit((contrast - 10) / 60));
-      shade[i] = Math.max(-65, Math.min(18, sum * 0.22)) - rim * (16 + 0.29 * light[i]);
-    }
-    return { shade, detail };
+  // studio/core/pixel/pixel-options.js
+  function pixelOptions(fx) {
+    const { dither = "none", amount: amount2 = 100, contrast = 0, saturation = 0, alpha = 0, edges = 0 } = fx;
+    const levels = fx.levels >= 2 ? fx.levels : dither === "none" ? 0 : 6;
+    return { dither, amount: amount2, contrast, saturation, alpha, edges, levels };
   }
+  function featureEmphasis(fx, features, width) {
+    return features && fx.features ? fx.features / 100 * Math.min(1, 128 / width) : 0;
+  }
+
+  // studio/core/pixel/pixel-correction.js
+  var clampChannel = (value) => Math.max(0, Math.min(255, value));
+  var luminanceAt = (data, i) => 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+  function toneCoefficients(contrast, saturation) {
+    const gain2 = 1 + contrast / 100;
+    const chroma = gain2 * (1 + saturation / 100);
+    return { chroma, midpoint: 127.5 * (1 - gain2), luminanceWeight: gain2 - chroma };
+  }
+  function featureBias(level, ink3, lift, emphasis) {
+    return emphasis * (ink3 * Math.min(0, 20 - level) + (lift ? Math.max(0, 60 + 172 * lift - level) : 0));
+  }
+
+  // studio/core/pixel/post-pixels.js
   function rgb555(value) {
-    const bits = clamp(value) >> 3;
+    const bits = clampChannel(value) >> 3;
     return bits << 3 | bits >> 2;
   }
   function diffuse(row, next, far, j, error, across, below) {
@@ -369,18 +1440,16 @@ var ProceduralCharacters = (() => {
   }
   function processPixels(imageData, fx = {}, depth, features) {
     const { width, height, data } = imageData;
-    const { dither = "none", amount: amount2 = 100, contrast = 0, saturation = 0, alpha = 0, edges = 0 } = fx;
-    const psx2 = dither === "psx";
-    const palette3 = !psx2 && colorTables.get(fx.palette);
-    const levels = fx.levels >= 2 ? fx.levels : dither === "none" ? 0 : 6;
-    const emphasis = features && fx.features ? fx.features / 100 * Math.min(1, 128 / width) : 0;
+    const { dither, amount: amount2, contrast, saturation, alpha, edges, levels } = pixelOptions(fx);
+    const psx = dither === "psx";
+    const palette3 = !psx && colorTables.get(fx.palette);
+    const emphasis = featureEmphasis(fx, features, width);
     if (!palette3 && !levels && !contrast && !saturation && !alpha && !edges && !emphasis) return imageData;
-    const gain2 = 1 + contrast / 100;
-    const chroma = gain2 * (1 + saturation / 100);
     const step2 = levels ? 255 / (levels - 1) : 0;
     const pattern = Object.hasOwn(patterns, dither) && patterns[dither];
     const strength = amount2 / 100, edgeStrength = edges / 100;
     const masks = edges && contours(imageData, fx.depth ? depth : null, alpha || 1);
+    const { chroma, midpoint, luminanceWeight } = toneCoefficients(contrast, saturation);
     const point = {};
     const atkinson = dither === "atkinson";
     const weight = strength * (atkinson ? 1 / 8 : dither === "floyd" ? 1 / 16 : 0);
@@ -394,27 +1463,26 @@ var ProceduralCharacters = (() => {
         if (!data[i + 3]) continue;
         let protect = masks ? 1 - edgeStrength * masks.detail[pixel] : 1;
         const shade = masks ? edgeStrength * masks.shade[pixel] : 0;
-        const tone = luma(data, i);
-        let bias = 127.5 * (1 - gain2) + tone * (gain2 - chroma) + shade;
+        const tone = luminanceAt(data, i);
+        let bias = midpoint + tone * luminanceWeight + shade;
         if (emphasis) {
           const ink3 = features.ink[pixel], lift = features.lift[pixel];
-          const level = tone * chroma + bias;
-          bias += emphasis * (ink3 * Math.min(0, 20 - level) + (lift ? Math.max(0, 60 + 172 * lift - level) : 0));
+          bias += featureBias(tone * chroma + bias, ink3, lift, emphasis);
           protect *= 1 - emphasis * Math.min(1, 2 * (ink3 + lift));
         }
         const rank = pattern ? pattern(x, y) : 0.5;
         const amountHere = strength * protect;
         const j = (x + 1) * 3;
-        const r = clamp(data[i] * chroma + bias + (row ? row[j] * protect : 0));
-        const g = clamp(data[i + 1] * chroma + bias + (row ? row[j + 1] * protect : 0));
-        const b = clamp(data[i + 2] * chroma + bias + (row ? row[j + 2] * protect : 0));
+        const r = clampChannel(data[i] * chroma + bias + (row ? row[j] * protect : 0));
+        const g = clampChannel(data[i + 1] * chroma + bias + (row ? row[j + 1] * protect : 0));
+        const b = clampChannel(data[i + 2] * chroma + bias + (row ? row[j + 2] * protect : 0));
         if (palette3) {
           const warm = !palette3.grayscale && (data[i] - Math.max(data[i + 1], data[i + 2])) * chroma > 4;
           const color = paletteColor(palette3, point, r, g, b, rank, pattern ? amountHere : 0, warm);
           data[i] = color[0];
           data[i + 1] = color[1];
           data[i + 2] = color[2];
-        } else if (psx2) {
+        } else if (psx) {
           const offset = Math.round(psxOffset(x, y) * amountHere);
           data[i] = rgb555(Math.round(r) + offset);
           data[i + 1] = rgb555(Math.round(g) + offset);
@@ -447,10 +1515,322 @@ var ProceduralCharacters = (() => {
     return imageData;
   }
 
-  // studio/postfx.js
+  // studio/render/wasm-instance.js
+  function lazyWasm(load) {
+    let backend;
+    return function getBackend() {
+      if (backend === void 0) {
+        try {
+          backend = new WebAssembly.Instance(new WebAssembly.Module(load())).exports;
+        } catch {
+          backend = null;
+        }
+      }
+      return backend;
+    };
+  }
+
+  // studio/render/wasm-guides.js
+  function attachGuides(process, getBackend) {
+    process.featureMap = (kinds, size3, samples) => {
+      if (kinds instanceof Uint8Array && Number.isInteger(size3) && size3 > 0 && size3 <= 512 && Number.isInteger(samples) && samples > 0 && samples <= 7 && kinds.length === (size3 * samples) ** 2) {
+        const backend = getBackend();
+        const offset = backend?.reserve_kinds?.(kinds.length);
+        if (offset) {
+          new Uint8Array(backend.memory.buffer, offset, kinds.length).set(kinds);
+          const output = backend.apply_features(size3, samples);
+          if (output) {
+            const count = size3 * size3;
+            const values = new Float32Array(backend.memory.buffer, output, count * 3);
+            const ink3 = new Float32Array(count), lift = new Float32Array(count), regions = new Uint8Array(count);
+            for (let i = 0; i < count; i++) {
+              ink3[i] = values[i * 3];
+              lift[i] = values[i * 3 + 1];
+              regions[i] = values[i * 3 + 2];
+            }
+            return { ink: ink3, lift, regions };
+          }
+        }
+      }
+      return featureMap(kinds, size3, samples);
+    };
+    process.stabilize = (source, output, regions, reference, strength, width) => {
+      if (!strength) return;
+      const { raw, printed, parts } = reference;
+      const count = regions.length, bytes = count * 4;
+      if (count <= 512 * 512 && Number.isInteger(width) && width > 0 && count % width === 0 && Number.isFinite(strength) && strength > 0 && strength <= 100 && parts.length === count && [source, output, raw, printed].every((data) => data.length === bytes) && [source, output, raw, printed, regions, parts].every((data) => data instanceof Uint8Array || data instanceof Uint8ClampedArray)) {
+        const backend = getBackend();
+        const offset = backend?.reserve_stability?.(count);
+        const printedOffset = offset && backend.reserve(bytes);
+        if (printedOffset) {
+          const staging = new Uint8Array(backend.memory.buffer, offset, count * 14);
+          staging.set(output);
+          staging.set(source, bytes);
+          staging.set(raw, bytes * 2);
+          staging.set(regions, bytes * 3);
+          staging.set(parts, bytes * 3 + count);
+          new Uint8Array(backend.memory.buffer, printedOffset, bytes).set(printed);
+          if (backend.apply_stability(width, strength)) {
+            output.set(new Uint8Array(backend.memory.buffer, offset, bytes));
+            return;
+          }
+        }
+      }
+      stabilize(source, output, regions, reference, strength, width);
+    };
+  }
+
+  // studio/render/wasm-scenes.js
+  var baseChannels = [
+    ["brow", 11],
+    ["worry", 22],
+    ["asym", 15],
+    ["lids", 9],
+    ["gaze", 7],
+    ["vertical", 8],
+    ["smile", 14],
+    ["open", 0],
+    ["round", 1],
+    ["cornerL", 16],
+    ["cornerR", 17],
+    ["tension", 24],
+    ["teeth", 23],
+    ["cheek", 13],
+    ["tilt", 10]
+  ];
+  function decodePose(values, scene, time, actor) {
+    const pose = Object.fromEntries(baseChannels.map(([key, i]) => [key, values[i]]));
+    const elapsed = time - scene.activityAt;
+    const timeline = scene.timeline;
+    const active = timeline && elapsed >= 0 && (scene.loop || elapsed < timeline.duration) && !(scene.muted && scene.mode === "speech");
+    let nod = false;
+    if (active) {
+      if (scene.mode === "typing") pose.nod = values[12];
+      pose.seal = values[2];
+      pose.jaw = values[3];
+      if (scene.mode === "typing") {
+        pose.bite = values[6];
+        pose.tongue = values[5];
+        pose.spread = values[4];
+      } else {
+        pose.spread = values[4];
+        pose.tongue = values[5];
+        pose.bite = values[6];
+        const local = elapsed % timeline.duration;
+        const cue = timeline.cues.find((cue2) => local < cue2.start + cue2.ms) ?? timeline.cues.at(-1);
+        const index = Math.abs(Math.trunc(actor) || 0);
+        nod = cue.boundary && cue.ms >= 150 && (cue.sentenceEnd || (cue.wordIndex + index) % (3 + index % 2) === 0);
+        if (nod) pose.nod = values[12];
+      }
+    } else pose.jaw = values[3];
+    pose.blink = values[19];
+    const weights = scene.idleProfile.weights;
+    if (scene.idle && weights.breath) pose.breath = values[18];
+    if (scene.idle && (weights.nod || weights.echo) && !nod) pose.nod = values[12];
+    pose.followYaw = values[20];
+    pose.followPitch = values[21];
+    if (values[27]) pose.hairSwing = [values[25], values[26]];
+    return pose;
+  }
+  function attachScenes(process, getBackend) {
+    process.prepareScene = (person, settings) => {
+      const record = saveScene(settings).scene;
+      const scene = createScene(record);
+      const fallback = (timeMs, options2) => sampleFrame(person, scene, timeMs, options2);
+      let disposed = false;
+      const jsSampler = { sample(time, options2) {
+        if (disposed) throw new Error("Scene sampler is disposed");
+        return fallback(time, options2);
+      }, dispose() {
+        disposed = true;
+      } };
+      if (typeof TextEncoder === "undefined") return jsSampler;
+      const backend = getBackend();
+      if (!backend?.scene_input) return jsSampler;
+      const text = new TextEncoder().encode([record.mood, record.reaction ?? "", record.text].join("\n"));
+      const textOffset = backend.scene_text(text.length);
+      if (!textOffset) return jsSampler;
+      new Uint8Array(backend.memory.buffer, textOffset, text.length).set(text);
+      const { phase, smile, lids, brow: brow3, asym, corner } = person.identity;
+      const { spacing, snap, weights: w } = record.idleProfile;
+      const mode = { idle: 0, speech: 1, typing: 2 }[record.mode];
+      const input = backend.scene_input();
+      new Float64Array(backend.memory.buffer, input, 36).set([
+        phase,
+        smile,
+        lids,
+        brow3,
+        asym,
+        corner,
+        person.actorIndex ?? 0,
+        mode,
+        Number(record.language === "EN"),
+        record.reactionAt,
+        record.activityAt,
+        record.energy,
+        record.stress,
+        record.intensity,
+        record.trust,
+        record.close,
+        record.mask,
+        Number(record.idle),
+        Number(record.loop),
+        Number(record.muted),
+        ...record.aim ?? [0, 0],
+        spacing,
+        Number(snap),
+        w.eyes,
+        w.turn,
+        w.blink,
+        w.tilt,
+        w.brow,
+        w.breath,
+        w.nod,
+        w.echo,
+        w.hair,
+        Number(Boolean(record.aim))
+      ]);
+      let handle = backend.scene_prepare();
+      if (!handle) return jsSampler;
+      return {
+        sample(timeMs, { stepMs = 0 } = {}) {
+          if (!handle) throw new Error("Scene sampler is disposed");
+          const result = backend.scene_sample(handle, timeMs, stepMs);
+          if (!result) return fallback(timeMs, { stepMs });
+          const values = new Float64Array(backend.memory.buffer, result, 28);
+          return freezeFrame(person, timeMs, decodePose(values, scene, timeMs, person.actorIndex ?? 0));
+        },
+        dispose() {
+          if (!handle) return;
+          backend.scene_release(handle);
+          handle = 0;
+        }
+      };
+    };
+    process.sampleScene = (person, settings, time, options2) => {
+      const sampler = process.prepareScene(person, settings);
+      try {
+        return sampler.sample(time, options2);
+      } finally {
+        sampler.dispose();
+      }
+    };
+  }
+
+  // studio/render/lcd-backend.js
+  var palettes2 = /* @__PURE__ */ new Map([["handheld", 0], ["ink", 1], ["mono", 2], ["tri3", 3]]);
+  var patterns2 = /* @__PURE__ */ new Map([["none", 0], ["bayer2", 1], ["bayer", 2], ["blue", 3], ["floyd", 4], ["atkinson", 5]]);
+  function withLcdBackend(load) {
+    const getBackend = lazyWasm(load);
+    let activePalette;
+    function prepareColor(backend, name) {
+      if (activePalette === name) return true;
+      const offset = backend.swatches?.();
+      if (!offset) return false;
+      const { colors: colors3 } = colorTables.get(name);
+      const bytes = new Uint8Array(backend.memory.buffer, offset, colors3.length * 3);
+      colors3.forEach(({ rgb }, i) => bytes.set(rgb, 3 * i));
+      if (!backend.prepare_color(colors3.length, Number(name !== "cga4"))) return false;
+      activePalette = name;
+      return true;
+    }
+    function process(image, fx = {}, depth, features) {
+      const { width, height, data } = image;
+      const { dither, amount: amount2, contrast, saturation, alpha, edges: edgeOption, levels } = pixelOptions(fx);
+      const edges = edgeOption ?? 0;
+      const palette3 = palettes2.get(fx.palette);
+      const pattern = patterns2.get(dither);
+      const monochrome = palette3 !== void 0 && pattern !== void 0;
+      const color = palette3 === void 0 && pattern !== void 0 && colorTables.has(fx.palette);
+      const psx = dither === "psx";
+      const corrections = [contrast, saturation].every((value) => Number.isFinite(value) && Math.abs(value) <= 100) && Number.isInteger(alpha) && alpha >= 0 && alpha <= 255;
+      const guided = Boolean(fx.edges || features && fx.features);
+      const emphasis = featureEmphasis(fx, features, width);
+      const useDepth = Boolean(edges && fx.depth && depth);
+      const maskCompatible = !guided || width * height <= 512 * 512 && (!useDepth || depth instanceof Float32Array && depth.length === width * height) && Number.isFinite(edges) && edges >= 0 && edges <= 100 && emphasis >= 0 && emphasis <= 1 && (!emphasis || [features.ink, features.lift].every((p) => p instanceof Float32Array && p.length === width * height));
+      const channelLevels = !monochrome && !color && !psx && pattern !== void 0 && Number.isInteger(levels) && levels <= 256 && (levels || contrast || saturation || alpha || guided);
+      if ((monochrome || color || psx || channelLevels) && corrections && maskCompatible && Number.isInteger(amount2) && amount2 >= 0 && amount2 <= 100 && Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 && data instanceof Uint8ClampedArray && data.length === width * height * 4 && data.length <= 4096 * 4096 * 4) {
+        const backend = getBackend();
+        if (backend && (!color || prepareColor(backend, fx.palette))) {
+          const offset = backend.reserve(data.length);
+          const maskOffset = guided ? backend.reserve_mask?.(width * height) : 0;
+          if (offset && (!guided || maskOffset)) {
+            if (guided) {
+              const mask = new Float32Array(backend.memory.buffer, maskOffset, data.length);
+              for (let i = 0; i < width * height; i++) {
+                mask[4 * i] = useDepth ? depth[i] : 0;
+                mask[4 * i + 1] = 0;
+                mask[4 * i + 2] = emphasis ? features.ink[i] : 0;
+                mask[4 * i + 3] = emphasis ? features.lift[i] : 0;
+              }
+            }
+            const tile = new Uint8Array(backend.memory.buffer, offset, data.length);
+            tile.set(data);
+            const corrections2 = [contrast, saturation, alpha, edges / 100, emphasis, Number(useDepth)];
+            const success = psx ? backend.apply_psx?.(width, amount2, ...corrections2) : color ? backend.apply_color?.(width, amount2, pattern, ...corrections2) : channelLevels ? backend.apply_levels?.(width, amount2, levels, pattern, ...corrections2) : backend.apply_monochrome?.(width, amount2, palette3, pattern, ...corrections2);
+            if (success) {
+              data.set(new Uint8Array(backend.memory.buffer, offset, data.length));
+              return image;
+            }
+          }
+        }
+      }
+      return processPixels(image, fx, depth, features);
+    }
+    attachGuides(process, getBackend);
+    attachScenes(process, getBackend);
+    return process;
+  }
+
+  // studio/render/raster.js
+  var processPixels2 = typeof __LCD_WASM__ === "undefined" ? processPixels : withLcdBackend(() => Uint8Array.from(atob(__LCD_WASM__), (c) => c.charCodeAt(0)));
+  var prepareScene = processPixels2.prepareScene ?? ((person, settings) => {
+    const scene = createScene(settings);
+    let disposed = false;
+    return { sample(time, options2) {
+      if (disposed) throw new Error("Scene sampler is disposed");
+      return sampleFrame(person, scene, time, options2);
+    }, dispose() {
+      disposed = true;
+    } };
+  });
+  var sampleScene = processPixels2.sampleScene ?? ((person, settings, time, options2) => sampleFrame(person, createScene(settings), time, options2));
+  var stabilize2 = processPixels2.stabilize ?? stabilize;
+  var featureMap2 = processPixels2.featureMap ?? featureMap;
+  function surface(size3) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size3;
+    return canvas;
+  }
+  function raster(source, size3, fx = {}, readDepth, features) {
+    const tile = surface(size3);
+    const ctx = tile.getContext("2d", { willReadFrequently: true });
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, 0, 0, size3, size3);
+    if (Object.keys(fx).length) {
+      const pixels = ctx.getImageData(0, 0, size3, size3);
+      const depth = fx.depth && fx.edges && readDepth ? readDepth(size3) : void 0;
+      processPixels2(pixels, fx, depth, features);
+      ctx.putImageData(pixels, 0, 0);
+    }
+    return tile;
+  }
+  async function svgImage(snapshot) {
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(snapshot);
+    await image.decode();
+    return image;
+  }
+  async function svgRaster(snapshot, size3, fx) {
+    return raster(await svgImage(snapshot), size3, fx);
+  }
+
+  // studio/core/animation/frame-clock.js
   function frameTime(time, fps) {
     return time == null || !fps ? time : Math.floor(time * fps / 1e3 + 1e-9) * 1e3 / fps;
   }
+
+  // studio/core/pixel/sheet-plan.js
   function sheetPlan({ duration, size: size3 = 128, frames = 48, fps = 0, fx = {} }) {
     if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(size3) || size3 < 16 || size3 > 512 || !Number.isInteger(fps) || fps < 0 || fps > 60) throw new RangeError("Invalid duration, resolution or FPS");
     const count = fps ? Math.ceil(duration * fps / 1e3) : frames;
@@ -465,33 +1845,8 @@ var ProceduralCharacters = (() => {
     }
     return meta;
   }
-  function surface(size3) {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = size3;
-    return canvas;
-  }
-  function raster(source, size3, fx = {}, readDepth, features) {
-    const tile = surface(size3);
-    const ctx = tile.getContext("2d", { willReadFrequently: true });
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, 0, 0, size3, size3);
-    if (Object.keys(fx).length) {
-      const pixels = ctx.getImageData(0, 0, size3, size3);
-      const depth = fx.depth && fx.edges && readDepth ? readDepth(size3) : void 0;
-      processPixels(pixels, fx, depth, features);
-      ctx.putImageData(pixels, 0, 0);
-    }
-    return tile;
-  }
-  async function svgImage(snapshot) {
-    const image = new Image();
-    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(snapshot);
-    await image.decode();
-    return image;
-  }
-  async function svgRaster(snapshot, size3, fx) {
-    return raster(await svgImage(snapshot), size3, fx);
-  }
+
+  // studio/postfx.js
   async function bakeSheet(meta, render, progress = () => {
   }, signal) {
     const canvas = surface(meta.size * meta.columns);
@@ -514,1828 +1869,13 @@ var ProceduralCharacters = (() => {
     return { canvas, png, meta };
   }
 
-  // studio/sculpt-motion.js
-  var delays = [0, 80, 170, 270, 390, 540];
-  var gain = [1, 0.72, 0.16, -0.19, -0.065];
-  var settle = delays.at(-1);
-  function hairSwing(at, [yaw, pitch] = [0, 0]) {
-    let prev = at(0);
-    for (let i = 0; i < gain.length; i++) {
-      const next = at(delays[i + 1]);
-      yaw += (next[0] - prev[0]) * gain[i];
-      pitch += (next[1] - prev[1]) * gain[i];
-      prev = next;
-    }
-    return [0.081 * Math.tanh(yaw * 0.19), 0.047 * Math.tanh(pitch * 0.25)];
-  }
-  function poseHairSwing(at, { weight = 1, turn, impulse } = {}) {
-    if (!weight && !turn && !impulse?.some(Boolean)) return [0, 0];
-    const yaw = (ago) => turn?.(ago) ?? 0;
-    const manual = () => hairSwing((ago) => [yaw(ago), 0], impulse);
-    if (!weight) return manual();
-    const combined = hairSwing((ago) => {
-      const pose = at(ago);
-      return [yaw(ago) + pose.followYaw, pose.followPitch + (pose.nod ?? 0) * 0.32];
-    }, impulse);
-    if (weight === 1) return combined;
-    if (!turn && !impulse?.some(Boolean)) return combined.map((value) => value * weight);
-    return manual().map((value, index) => value + (combined[index] - value) * weight);
-  }
-
-  // studio/idle-profiles.js
-  var channels = Object.freeze({
-    blink: "Mruganie",
-    eyes: "Spojrzenia",
-    turn: "Obrót głowy",
-    tilt: "Przechył głowy",
-    nod: "Kiwnięcia",
-    brow: "Ruch brwi",
-    breath: "Oddech torsu",
-    echo: "Głowa przy oddechu",
-    hair: "Bezwładność włosów"
-  });
-  var profiles = Object.freeze({
-    full: "Pełny",
-    noBreath: "Bez oddechu",
-    retro: "Retro · dialog",
-    turns: "Mruganie + obrót 3D",
-    eyes: "Tylko mruganie",
-    still: "Bez ruchu"
-  });
-  var keys = Object.keys(channels);
-  var gains = (value) => Object.fromEntries(keys.map((key) => [key, value]));
-  var full = { weights: gains(1), spacing: 1, snap: false };
-  var still = { weights: gains(0), spacing: 1, snap: false };
-  var eyes = { ...still, weights: { ...still.weights, blink: 1 }, snap: true };
-  var turns = { ...eyes, weights: { ...eyes.weights, turn: 1 }, spacing: 2 };
-  var defaults = {
-    full,
-    noBreath: { ...full, weights: { ...full.weights, breath: 0, echo: 0 } },
-    retro: { ...turns, weights: { ...turns.weights, eyes: 0.55 } },
-    turns,
-    eyes,
-    still
-  };
-  var normalized = /* @__PURE__ */ new WeakSet();
-  function freeze(preset, weights, spacing, snap) {
-    const value = Object.freeze({ version: 1, preset, weights: Object.freeze(weights), spacing, snap });
-    normalized.add(value);
-    return value;
-  }
-  var presets = Object.fromEntries(Object.entries(defaults).map(([id, d]) => [id, freeze(id, d.weights, d.spacing, d.snap)]));
-  function normalizeIdle(input) {
-    if (normalized.has(input)) return input;
-    const name = typeof input === "string" ? input : input?.preset;
-    const preset = typeof name === "string" && Object.hasOwn(presets, name) ? name : "full";
-    const base = presets[preset];
-    if (!input || typeof input !== "object") return base;
-    const spacing = [1, 2, 3].includes(input.spacing) ? input.spacing : base.spacing;
-    const snap = typeof input.snap === "boolean" ? input.snap : base.snap;
-    let weights = base.weights;
-    for (const key of keys) {
-      const value = input.weights?.[key];
-      if (!Number.isFinite(value)) continue;
-      const gain2 = Math.max(0, Math.min(1, value));
-      if (gain2 === base.weights[key]) continue;
-      if (weights === base.weights) weights = { ...base.weights };
-      weights[key] = gain2;
-    }
-    if (weights === base.weights && snap === base.snap && spacing === base.spacing) return base;
-    return freeze(preset, weights, spacing, snap);
-  }
-
-  // studio/portrait-identity.js
-  var clamp2 = (value, min, max) => Math.min(max, Math.max(min, value));
-  function hashKey(key) {
-    let state = 2166136261;
-    for (const char of key) {
-      state ^= char.codePointAt(0);
-      state = Math.imul(state, 16777619);
-    }
-    return state >>> 0 || 1831565813;
-  }
-  function randomSource(key) {
-    return stream(hashKey(key));
-  }
-  function stream(seed) {
-    let state = seed >>> 0;
-    return () => {
-      state += 1831565813;
-      let value = state;
-      value = Math.imul(value ^ value >>> 15, value | 1);
-      value ^= value + Math.imul(value ^ value >>> 7, value | 61);
-      return ((value ^ value >>> 14) >>> 0) / 4294967296;
-    };
-  }
-  var centered = (random) => random() + random() + random() - 1.5;
-  var between = (random, min, max) => min + random() * (max - min);
-  var ease = (value) => {
-    const t = clamp2(value, 0, 1);
-    return t * t * (3 - 2 * t);
-  };
-  function identityFor(key) {
-    if (typeof key !== "string" || !key.trim()) throw new TypeError("actor key must be a nonempty string");
-    const random = randomSource(key);
-    const signed2 = (range) => clamp2(centered(random) * range, -range, range);
-    return Object.freeze({
-      spacing: signed2(9),
-      eyeY: signed2(8),
-      eyeSkew: signed2(3),
-      eyeWidth: clamp2(0.99 + signed2(0.13), 0.86, 1.12),
-      lidSkew: signed2(8),
-      noseY: signed2(6),
-      noseX: signed2(3),
-      noseWidth: clamp2(1.005 + signed2(0.15), 0.85, 1.16),
-      mouthY: clamp2(centered(random) * 6.5 - 0.5, -7, 6),
-      mouthWidth: clamp2(1.005 + signed2(0.18), 0.82, 1.19),
-      jawWidth: clamp2(1 + signed2(0.07), 0.93, 1.07),
-      smile: signed2(22),
-      lids: signed2(20) * 0.875 - 2.5,
-      brow: signed2(16),
-      asym: signed2(16),
-      corner: signed2(20),
-      phase: random()
-    });
-  }
-  var schedules = /* @__PURE__ */ new WeakMap();
-  function makeSchedule(identity, kind) {
-    const seed = hashKey(`${identity.phase.toFixed(8)}:${kind}`);
-    const random = stream(seed);
-    const entries = [];
-    let cursor = 0;
-    const count = 24;
-    for (let i = 0; i < count; i++) {
-      const interval = kind === "blink" ? between(random, 2850, 5100) : between(random, 2850, 6250);
-      const duration = kind === "blink" ? between(random, 115, 175) : between(random, 380, 920);
-      const target2 = kind === "blink" ? 1 : (random() < 0.5 ? -1 : 1) * between(random, 8, 24);
-      const vertical = kind === "blink" ? 0 : between(random, -12, 12);
-      cursor += interval;
-      const accent = kind === "blink" ? cursor + blinkAccent(duration) : void 0;
-      entries.push({ start: cursor, duration, target: target2, vertical, accent });
-    }
-    const cycle = cursor + between(random, 2800, 5100);
-    return { cycle, entries };
-  }
-  function scheduleFor(identity, kind) {
-    if (!schedules.has(identity)) {
-      schedules.set(identity, { blink: makeSchedule(identity, "blink"), focus: makeSchedule(identity, "focus") });
-    }
-    return schedules.get(identity)[kind];
-  }
-  function sampleSchedule(identity, time, kind, spacing = 1) {
-    const schedule = scheduleFor(identity, kind);
-    const cycle = schedule.cycle * spacing;
-    const local = (time + identity.phase * cycle) % cycle;
-    for (const entry of schedule.entries) {
-      const start = entry.start * spacing;
-      if (local < start) break;
-      if (local <= start + entry.duration) return { ...entry, local: local - start };
-    }
-  }
-  function pulse(local, duration, attack, release) {
-    if (local < 0 || local > duration) return 0;
-    return ease(local / attack) * (1 - ease((local - (duration - release)) / release));
-  }
-  function blinkAccent(duration) {
-    let low = 0, high = 44;
-    for (let i = 0; i < 36; i++) {
-      const mid = (low + high) / 2;
-      if (pulse(mid, duration, 44, 80) < 0.8) low = mid;
-      else high = mid;
-    }
-    return high;
-  }
-  function snappedBlink(identity, time, blinkSpeed, stepMs) {
-    const { cycle, entries } = scheduleFor(identity, "blink");
-    const phase = identity.phase * cycle;
-    const start = Math.max(0, time - stepMs / 2) * blinkSpeed + phase;
-    const end = (time + stepMs / 2) * blinkSpeed + phase;
-    const local = start % cycle;
-    const limit = local + end - start;
-    const margin = 4 * Number.EPSILON * end;
-    return Number(entries.some(({ accent }) => accent >= local - margin && accent < limit - margin || accent + cycle < limit - margin));
-  }
-  function idleAt(identity, elapsedMs, blinkSpeed = 1, spacing = 1) {
-    if (!identity || typeof identity !== "object" || !Number.isFinite(elapsedMs)) {
-      throw new TypeError("idleAt needs an identity and a finite elapsed time");
-    }
-    const time = Math.max(0, elapsedMs);
-    const breathPhase = 2 * Math.PI * time / (3650 + identity.phase * 1150) + identity.phase * Math.PI * 2;
-    const breath = 2.45 * Math.sin(breathPhase) + 0.45 * Math.sin(breathPhase * 2.07 + 0.4);
-    const blinkSchedule = sampleSchedule(identity, time * blinkSpeed, "blink");
-    const blink = blinkSchedule ? pulse(blinkSchedule.local, blinkSchedule.duration, 44, 80) : 0;
-    const focusSchedule = sampleSchedule(identity, time, "focus", spacing);
-    const focus = focusSchedule ? pulse(focusSchedule.local, focusSchedule.duration, 160, 260) : 0;
-    const targetGaze = focusSchedule?.target ?? 0;
-    const targetVertical = focusSchedule?.vertical ?? 0;
-    const gentleDrift = Math.sin(time / 1900 + identity.phase * Math.PI * 2) * 3.2;
-    return {
-      blink: clamp2(blink, 0, 1),
-      gaze: clamp2(gentleDrift + targetGaze * focus, -30, 30),
-      vertical: clamp2(targetVertical * focus + Math.sin(time / 5100 + identity.phase) * 2, -30, 30),
-      tilt: clamp2(Math.sin(time / 2300 + identity.phase * 6) * 6 + targetGaze * focus * 0.22, -12, 12),
-      nod: clamp2((blink * 1.3 + focus * targetVertical * 0.16) * Math.sin(time / 440 + identity.phase * 4), -3, 3),
-      brow: clamp2(Math.sin(time / 5900 + identity.phase * 3) * 2.7 + focus * targetGaze * 0.1, -5, 5),
-      breath: clamp2(breath, -3, 3)
-    };
-  }
-  function perform(pose, identity, time = null, {
-    expression = 1,
-    motion = 1,
-    blinkSpeed = 1,
-    mode = "idle",
-    idleProfile,
-    stepMs = 0,
-    motionRate = 1
-  } = {}) {
-    const offset = (key, value) => {
-      pose[key] = clamp2((pose[key] ?? 0) + value, -100, 100);
-    };
-    for (const key of ["smile", "lids", "brow", "asym"]) {
-      offset(key, identity[key] * expression);
-    }
-    offset("cornerL", identity.corner * expression);
-    offset("cornerR", -identity.corner * expression);
-    pose.blink = 0;
-    if (time === null || !motion) return pose;
-    const { weights, spacing, snap } = normalizeIdle(idleProfile);
-    const idle = idleAt(identity, time, blinkSpeed, spacing);
-    const attention = mode === "typing" ? 0.16 : mode === "speech" ? 0.55 : 1;
-    for (const key of ["gaze", "vertical", "tilt", "brow"]) {
-      const weight = weights[key === "gaze" || key === "vertical" ? "eyes" : key];
-      if (weight) offset(key, idle[key] * motion * attention * weight);
-    }
-    if (weights.breath) {
-      const breath = idle.breath * motion * weights.breath;
-      pose.breath = pose.breath === void 0 ? breath : pose.breath + breath;
-    }
-    if (weights.nod || weights.echo) {
-      offset("nod", (idle.nod * attention * weights.nod + idle.breath * 0.42 * weights.echo) * motion);
-    }
-    if (weights.blink) {
-      const stepped = snap && stepMs >= 1e3 / 12 && stepMs <= 1e3 / 4 && blinkSpeed > 0 && Number.isFinite(blinkSpeed);
-      const blink = stepped ? snappedBlink(identity, Math.max(0, time), blinkSpeed, stepMs * motionRate) : idle.blink;
-      pose.blink = blink * weights.blink;
-    }
-    return pose;
-  }
-
-  // studio/human-attention.js
-  var smooth = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
-  function attentionAt(identity, timeMs, spacing = 1) {
-    const neutral2 = { gaze: 0, vertical: 0, yaw: 0, pitch: 0 };
-    if (!Number.isFinite(timeMs) || timeMs <= 0) return neutral2;
-    const period = (3650 + identity.phase * 480) * spacing;
-    const slot = Math.floor(timeMs / period);
-    const rand = randomSource("attention/" + identity.phase + "/" + slot);
-    const t = timeMs - slot * period - 550 - 1430 * rand();
-    const hold = 440 + 575 * rand();
-    if (t <= 0 || t >= hold + 525) return neutral2;
-    const first = randomSource("side/" + identity.phase + "/" + Math.floor(slot / 3))() < 0.5 ? -1 : 1;
-    const sign = slot % 3 === 2 ? rand() < 0.5 ? -1 : 1 : slot % 3 === 0 ? first : -first;
-    const horizontal = sign * (slot % 3 === 0 ? 73 + 5 * rand() : 28 + 43 * rand());
-    const vertical = rand() * 45 - 18;
-    const shift = 68 + rand() * 39, release = 78 + rand() * 38;
-    const eyes2 = smooth(t / shift) * (1 - smooth((t - hold) / release));
-    const delay = 110 + 55 * rand();
-    const turn = smooth((t - delay) / 247) * (1 - smooth((t - hold - delay) / 355));
-    const yaw = turn * horizontal * 0.038;
-    const pitch = turn * vertical * 0.044;
-    return { gaze: horizontal * eyes2 - yaw * 4, vertical: vertical * eyes2 - pitch * 6, yaw, pitch };
-  }
-
-  // studio/activity.js
-  var target = (label, open, round2 = 0, jaw = open * 0.72, extras = {}) => ({
-    label,
-    open,
-    round: round2,
-    jaw,
-    seal: 0,
-    bite: 0,
-    tongue: 0,
-    spread: 0,
-    ...extras
-  });
-  var VISEMES = Object.freeze({
-    REST: target("REST", 0, 0, 0, { seal: 0 }),
-    CLOSED: target("CLOSED", 0, 0, 0, { seal: 100 }),
-    BITE: target("BITE", 15, 0, 8, { bite: 100, spread: 12 }),
-    OPEN: target("OPEN", 88, 8, 92),
-    WIDE: target("WIDE", 44, -15, 36, { spread: 86 }),
-    NARROW: target("NARROW", 16, 20, 12, { spread: 36 }),
-    ROUND: target("ROUND", 54, 86, 40),
-    PUCKER: target("PUCKER", 25, 100, 18, { spread: 8 }),
-    HUSH: target("HUSH", 14, 58, 10, { spread: 24 }),
-    TEETH: target("TEETH", 21, -6, 13, { spread: 68 }),
-    TONGUE: target("TONGUE", 39, 5, 26, { tongue: 88 }),
-    BREATH: target("BREATH", 8, 5, 5)
-  });
-  var vowels = {
-    a: "OPEN",
-    ą: "OPEN",
-    e: "WIDE",
-    ę: "WIDE",
-    i: "NARROW",
-    y: "NARROW",
-    o: "ROUND",
-    ó: "PUCKER",
-    u: "PUCKER"
-  };
-  var plDigraphs = /* @__PURE__ */ new Map([
-    ["dź", "NARROW"],
-    ["dż", "HUSH"],
-    ["ch", "NARROW"],
-    ["cz", "HUSH"],
-    ["rz", "HUSH"],
-    ["sz", "HUSH"],
-    ["dz", "NARROW"],
-    ["ż", "HUSH"],
-    ["ź", "NARROW"],
-    ["ś", "NARROW"],
-    ["ć", "NARROW"]
-  ]);
-  var enDigraphs = /* @__PURE__ */ new Map([["sh", "HUSH"], ["ch", "HUSH"], ["th", "TEETH"], ["ph", "BITE"]]);
-  var closure = /* @__PURE__ */ new Set(["m", "b", "p"]);
-  function normalizedLanguage(language) {
-    const code = String(language ?? "PL").trim().toUpperCase();
-    return code.startsWith("EN") ? "EN" : "PL";
-  }
-  function tokenize(text, language) {
-    const input = Array.from(String(text ?? "").trim().toLowerCase());
-    const tokens = [];
-    const digraphs = language === "PL" ? plDigraphs : enDigraphs;
-    for (let i = 0; i < input.length; ) {
-      if (/\s/u.test(input[i])) {
-        while (i < input.length && /\s/u.test(input[i])) i++;
-        tokens.push({ text: " ", kind: "space" });
-        continue;
-      }
-      if (/[.!?…,:;—–-]/u.test(input[i])) {
-        const start = i;
-        while (i < input.length && /[.!?…,:;—–-]/u.test(input[i])) i++;
-        const raw = input.slice(start, i).join("");
-        const sentence = /[.!?…]/u.test(raw);
-        tokens.push({ text: raw, kind: sentence ? "sentence" : "pause" });
-        continue;
-      }
-      const pair = input.slice(i, i + 2).join("");
-      if (pair.length === 2 && digraphs.has(pair)) {
-        tokens.push({ text: pair, label: digraphs.get(pair), kind: "sound" });
-        i += 2;
-        continue;
-      }
-      const letter = input[i++];
-      if (closure.has(letter)) tokens.push({ text: letter, label: "CLOSED", kind: "sound" });
-      else if (language === "PL" && letter === "w") tokens.push({ text: letter, label: "BITE", kind: "sound" });
-      else if (language === "EN" && letter === "w") tokens.push({ text: letter, label: "ROUND", kind: "sound" });
-      else if (/[fv]/u.test(letter)) tokens.push({ text: letter, label: "BITE", kind: "sound" });
-      else if (vowels[letter]) tokens.push({ text: letter, label: vowels[letter], kind: "sound" });
-      else if (/[szc]/u.test(letter)) tokens.push({ text: letter, label: "TEETH", kind: "sound" });
-      else if (letter === "l") tokens.push({ text: letter, label: "TONGUE", kind: "sound" });
-      else if (/[td]/u.test(letter)) tokens.push({ text: letter, label: "TONGUE", kind: "sound" });
-      else if (letter === "n") tokens.push({ text: letter, label: "TONGUE", kind: "sound" });
-      else tokens.push({ text: letter, label: "REST", kind: "sound" });
-    }
-    return tokens;
-  }
-  function phraseTimeline(text, typing = false, language = "PL") {
-    const lang = normalizedLanguage(language);
-    const tokens = tokenize(text, lang);
-    const original = String(text).trim().replace(/\s+/gu, " ");
-    let offset = 0;
-    const cues = [];
-    let start = 0;
-    let wordIndex = 0;
-    const add = (ms, label, cueText, extra = {}) => {
-      const span = original.slice(offset, offset + cueText.length);
-      offset += cueText.length;
-      cues.push({ start, ms, text: span, ...VISEMES[label], ...extra });
-      start += ms;
-    };
-    for (let i = 0; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (token.kind === "space") {
-        wordIndex++;
-        add(typing ? 220 : 92, "REST", token.text, { pause: true, boundary: true, wordIndex });
-      } else if (token.kind === "sentence") {
-        add(480, "BREATH", token.text, {
-          pause: true,
-          boundary: true,
-          sentenceEnd: true,
-          wordIndex
-        });
-      } else if (token.kind === "pause") {
-        add(300, "BREATH", token.text, { pause: true, boundary: true, wordIndex });
-      } else {
-        const label = token.label;
-        const base = label === "CLOSED" ? 90 : ["OPEN", "ROUND", "PUCKER", "WIDE"].includes(label) ? 145 : 88;
-        add(typing ? 125 : base, label, token.text, {
-          pause: false,
-          wordIndex
-        });
-      }
-    }
-    if (!cues.length || !cues.at(-1).finalRelease) {
-      add(typing ? 650 : 420, "REST", "", { pause: true, boundary: true, finalRelease: true, wordIndex });
-    }
-    return { cues, duration: start, language: lang };
-  }
-  function clamp3(value, min = 0, max = 100) {
-    return Math.max(min, Math.min(max, Number.isFinite(value) ? value : 0));
-  }
-  function applyViseme(pose, label, articulation = 100) {
-    const viseme = VISEMES[label] ?? VISEMES.REST;
-    const gain2 = clamp3(articulation) / 100;
-    const sealed = viseme.seal === 100;
-    pose.seal = sealed ? 100 : clamp3((viseme.seal ?? 0) * gain2);
-    pose.open = sealed ? 0 : clamp3(viseme.open * gain2);
-    pose.round = clamp3(viseme.round * gain2, -25, 100);
-    pose.jaw = sealed ? 0 : clamp3(viseme.jaw * gain2);
-    pose.bite = clamp3(viseme.bite * gain2);
-    pose.tongue = clamp3(viseme.tongue * gain2);
-    pose.spread = clamp3(viseme.spread * gain2);
-    return pose;
-  }
-  var channels2 = ["open", "round", "seal", "jaw", "spread", "tongue", "bite"];
-  function smooth2(t) {
-    t = clamp3(t, 0, 1);
-    return t * t * (3 - 2 * t);
-  }
-  function activityGesture(pose, cue, local, gestures, actorIndex) {
-    const gain2 = clamp3(gestures) / 100;
-    if (!gain2 || !cue.boundary) return;
-    const actor = Math.abs(Math.trunc(actorIndex) || 0);
-    const sparse = cue.sentenceEnd || (cue.wordIndex + actor) % (3 + actor % 2) === 0;
-    if (!sparse) return;
-    if (cue.ms < 150) return;
-    const window = cue.ms;
-    const pulse2 = Math.sin(Math.PI * clamp3(local / window)) ** 2;
-    const restraint = 0.65 + actor % 4 * 0.1;
-    const signed2 = (actor % 3 - 1) * 23;
-    pose.gaze = (pose.gaze ?? 0) + signed2 * gain2 * pulse2;
-    pose.nod = (pose.nod ?? 0) + (cue.sentenceEnd ? 5 : 2.5) * gain2 * restraint * pulse2;
-    pose.cheek = (pose.cheek ?? 0) + (cue.sentenceEnd ? 11 : 4) * gain2 * restraint * pulse2;
-    pose.brow = (pose.brow ?? 0) + (cue.sentenceEnd ? 17 : 9) * gain2 * pulse2;
-  }
-  function applyActivity(pose, mode, timeline, elapsed, articulation = 100, gestures = 60, actorIndex = 0) {
-    const { cues = [], duration = 0 } = timeline ?? {};
-    if (!Number.isFinite(duration) || duration <= 0 || !cues.length) {
-      applyViseme(pose, "REST", articulation);
-      return 1;
-    }
-    const actor = Math.abs(Math.trunc(actorIndex) || 0);
-    const time = Math.max(0, Math.min(duration, Number.isFinite(elapsed) ? elapsed : 0));
-    const index = cues.findIndex((cue2) => time < cue2.start + cue2.ms);
-    const cueIndex = index < 0 ? cues.length - 1 : index;
-    const cue = cues[cueIndex];
-    const previous = cues[Math.max(0, cueIndex - 1)];
-    const local = Math.max(0, time - cue.start);
-    const raw = clamp3(local / Math.max(1, cue.ms), 0, 1);
-    if (mode === "typing") {
-      const wasTyping = cueIndex > 0 && !previous.pause;
-      const focus = Number(wasTyping) + (Number(!cue.pause) - Number(wasTyping)) * smooth2(local / 100);
-      pose.vertical = (pose.vertical ?? 0) + (86 - (pose.vertical ?? 0)) * focus;
-      pose.gaze = (pose.gaze ?? 0) + (24 * Math.sin(time / 370) - (pose.gaze ?? 0)) * focus;
-      pose.lids = (pose.lids ?? 0) - 24 * focus;
-      pose.tilt = (pose.tilt ?? 0) + 26 * focus;
-      pose.brow = (pose.brow ?? 0) - 12 * focus;
-      pose.nod = focus * (9 + 1.5 * Math.sin(time / 39));
-      applyViseme(pose, "REST", articulation);
-      return time / duration;
-    }
-    const baseline = { open: pose.open ?? 0, jaw: pose.jaw ?? pose.open ?? 0, round: pose.round ?? 0 };
-    const next = cues[cueIndex + 1];
-    const targetPose = (c) => c ? applyViseme({}, c.label, articulation) : baseline;
-    const lead = (c) => !c ? 0 : c.seal ? 36 : 17 + actor % 4 * 2;
-    const release = (c) => c.seal ? 0 : Math.min(60, c.ms * 0.46);
-    let from = targetPose(cue), to = from, blend = 0;
-    if (local < release(cue)) {
-      from = targetPose(cueIndex ? previous : null);
-      const ahead = cueIndex ? lead(cue) : 0;
-      blend = smooth2((local + ahead) / (release(cue) + ahead));
-    } else if (next && local > cue.ms - lead(next)) {
-      to = targetPose(next);
-      blend = smooth2((local - cue.ms + lead(next)) / (lead(next) + release(next)));
-    } else if (!next) {
-      to = baseline;
-      blend = smooth2((raw - 0.45) / 0.55);
-    }
-    for (const key of channels2) {
-      const start = from[key] ?? 0;
-      pose[key] = start + ((to[key] ?? 0) - start) * blend;
-    }
-    activityGesture(pose, cue, local, gestures, actor);
-    return time / duration;
-  }
-
-  // studio/portrait-performance.js
-  var freezeMap = (entries) => Object.freeze(Object.fromEntries(
-    Object.entries(entries).map(([name, pose]) => [name, Object.freeze(pose)])
-  ));
-  var moods = freezeMap({
-    "Spokój": {},
-    "Radość": { smile: 55, lids: -8 },
-    "Przygnębienie": { smile: -40, worry: 30, lids: -28, vertical: 38 },
-    "Napięcie": { worry: -28, lids: 15, smile: -22 },
-    "Nieufność": { lids: -35, asym: 28, gaze: 30 },
-    "Ciepło": { smile: 30, lids: -12 },
-    "Złość": { worry: -68, smile: -44, brow: -18 },
-    "Zakłopotanie": { asym: 48, open: 8, brow: 18 },
-    "Zmęczenie": { lids: -46, vertical: 22, tilt: 15 }
-  });
-  var reactions = freezeMap({
-    "Powitanie": { smile: 45, brow: 30 },
-    "Śmiech": { smile: 85, open: 58, lids: -55, cheek: 60 },
-    "Ulga": { smile: 32, lids: -50, worry: 24 },
-    "Zaciekawienie": { brow: 42, tilt: 50, lids: 20 },
-    "Niedowierzanie": { asym: 70, smile: -18, lids: -20 },
-    "Zaskoczenie": { brow: 65, lids: 62, open: 62, round: 85 },
-    "Troska": { worry: 60, smile: -25, tilt: -30 },
-    "Smutek": { worry: 68, smile: -65, vertical: 48 },
-    "Irytacja": { worry: -65, lids: -25, smile: -48 },
-    "Niechęć": { asym: 38, smile: -42, gaze: 48 },
-    "Wstyd": { vertical: 70, gaze: -48, cheek: 80, tilt: 32 },
-    "Wycofanie": { gaze: 64, lids: -38, vertical: 25 },
-    "Uprzejmy uśmiech": { smile: 38, gaze: 15 },
-    "Gorzka radość": { smile: 44, worry: 59, vertical: 24 }
-  });
-  var channels3 = [
-    ["brow", -100],
-    ["worry", -100],
-    ["asym", -100],
-    ["lids", -100],
-    ["gaze", -100],
-    ["vertical", -100],
-    ["smile", -100],
-    ["open", 0],
-    ["round", 0],
-    ["cornerL", -100],
-    ["cornerR", -100],
-    ["tension", 0],
-    ["teeth", 0],
-    ["cheek", 0],
-    ["tilt", -100]
-  ];
-  var DEFAULT_SETTINGS = Object.freeze({
-    mood: "Spokój",
-    baseline: 100,
-    express: 70,
-    energy: 65,
-    stress: 10,
-    intensity: 85,
-    brow: 0,
-    worry: 0,
-    asym: 0,
-    lids: 0,
-    gaze: 0,
-    vertical: 0,
-    smile: 0,
-    open: 0,
-    round: 0,
-    cornerL: 0,
-    cornerR: 0,
-    tension: 12,
-    teeth: 75,
-    cheek: 0,
-    tilt: 0,
-    idleGain: 80,
-    blink: 45,
-    speed: 48,
-    articulation: 85,
-    jawRange: 100,
-    gestures: 65,
-    onset: 220,
-    holdMs: 700,
-    release: 650
-  });
-  var DEFAULT_RELATION = Object.freeze({ trust: 55, close: 50, mask: 10 });
-  var clamp4 = (value, min, max) => Math.min(max, Math.max(min, value));
-  var smoothstep = (value) => {
-    const t = clamp4(value, 0, 1);
-    return t * t * (3 - 2 * t);
-  };
-  var signatures = /* @__PURE__ */ new WeakMap();
-  var neutral = { eye: 1, mouth: 1, body: 1, linger: 0 };
-  function timing(identity) {
-    if (!identity) return neutral;
-    if (!signatures.has(identity)) {
-      const sample = randomSource("reaction/" + identity.phase);
-      signatures.set(identity, {
-        eye: 0.68 + 0.52 * sample(),
-        mouth: 0.8 + 0.5 * sample(),
-        body: 0.76 + 0.47 * sample(),
-        linger: sample() - 0.5
-      });
-    }
-    return signatures.get(identity);
-  }
-  function reactionMix(elapsedMs, settings, key, signature) {
-    if (elapsedMs === Infinity) return 1;
-    if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return 0;
-    if (elapsedMs >= settings.onset + settings.holdMs + settings.release) return 0;
-    const eye2 = ["brow", "worry", "asym", "lids", "gaze", "vertical"].includes(key);
-    const mouth2 = ["smile", "open", "round", "cornerL", "cornerR", "tension", "teeth"].includes(key);
-    const start = mouth2 ? 18 * signature.mouth : 0;
-    const onsetScale = eye2 ? 0.86 * signature.eye : mouth2 ? signature.mouth : 0.93 * signature.body;
-    const riseTime = Math.min(settings.onset * onsetScale, settings.onset + settings.holdMs * 0.45 - start);
-    const rise = smoothstep((elapsedMs - start) / Math.max(1, riseTime));
-    const releaseDelay = Math.max(
-      -settings.holdMs * 0.45,
-      (eye2 ? -8 : mouth2 ? 18 : 8) + signature.linger * settings.release * 0.38
-    );
-    const releaseAt = settings.onset + settings.holdMs + releaseDelay;
-    const fall = 1 - smoothstep((elapsedMs - releaseAt) / Math.max(1, settings.release - releaseDelay));
-    return clamp4(Math.min(rise, fall), 0, 1);
-  }
-  function emotionalPose(settings = {}, relation = {}, reactionName = "Powitanie", elapsedMs = null, identity) {
-    const s = { ...DEFAULT_SETTINGS, ...settings };
-    const r = { ...DEFAULT_RELATION, ...relation };
-    const mood = moods[s.mood] ?? {};
-    const reaction = reactions[reactionName] ?? {};
-    const gain2 = s.express / 70 * (1 - r.mask / 115);
-    const signature = timing(identity);
-    const pose = {};
-    for (const [key, min] of channels3) {
-      const accent = reactionMix(elapsedMs, s, key, signature) * s.intensity / 100 * (0.65 + r.trust * 5e-3);
-      const emotion = (mood[key] ?? 0) + accent * (reaction[key] ?? 0);
-      pose[key] = clamp4(s[key] + gain2 * emotion, min, 100);
-    }
-    pose.smile = clamp4(pose.smile + (r.close - 50) * 0.29 - s.stress * 0.09, -100, 100);
-    pose.lids = clamp4(pose.lids + (s.energy - 65) * 0.45, -100, 100);
-    pose.worry = clamp4(pose.worry - s.stress * 0.25, -100, 100);
-    pose.gaze = clamp4(pose.gaze + (50 - r.trust) * 0.28, -100, 100);
-    return pose;
-  }
-
-  // studio/human-performance.js
-  function expressionAt(emotion, time, transition) {
-    const target2 = moods[emotion] ?? reactions[emotion] ?? {};
-    if (!transition || time === null || time >= transition.start + 460) return { ...target2 };
-    if (time <= transition.start) return { ...transition.from };
-    const from = transition.from, result = {};
-    for (const key of /* @__PURE__ */ new Set([...Object.keys(from), ...Object.keys(target2)])) {
-      const eye2 = key === "gaze" || key === "vertical";
-      const brow2 = key === "worry" || key === "asym" || key === "brow" || key === "lids";
-      const delay = eye2 ? 0 : brow2 ? 25 : 65;
-      const duration = eye2 ? 140 : brow2 ? 265 : 395;
-      const t = Math.max(0, Math.min(1, (time - transition.start - delay) / duration));
-      const s = t * t * (3 - 2 * t);
-      result[key] = (from[key] ?? 0) * (1 - s) + (target2[key] ?? 0) * s;
-    }
-    return result;
-  }
-  function timestamp(time) {
-    if (!Number.isFinite(time) || time < 0) throw new RangeError("Time must be finite and nonnegative");
-    return time;
-  }
-  function amount(value) {
-    if (!Number.isFinite(value) || value < 0 || value > 100) throw new RangeError("Expected 0 to 100");
-    return value;
-  }
-  function createScene({
-    mood = "Spokój",
-    reaction = null,
-    reactionAt = 0,
-    mode = "idle",
-    text = "",
-    language = "PL",
-    activityAt = 0,
-    energy = 65,
-    stress = 10,
-    intensity = 85,
-    trust = 55,
-    close = 50,
-    mask = 10,
-    idle = true,
-    idleProfile,
-    loop = false,
-    muted = false,
-    aim: aim2 = null
-  } = {}) {
-    if (!Object.hasOwn(moods, mood)) throw new RangeError("Unknown mood " + mood);
-    if (reaction !== null && !Object.hasOwn(reactions, reaction)) throw new RangeError("Unknown reaction " + reaction);
-    if (!["idle", "typing", "speech"].includes(mode)) throw new RangeError("Unknown activity");
-    if (!["PL", "EN"].includes(language)) throw new RangeError("Unknown language");
-    if (typeof text !== "string" || mode !== "idle" && !text.trim()) throw new TypeError("Activity needs text");
-    if (aim2 !== null && (!Array.isArray(aim2) || aim2.length !== 2 || ![aim2[0], aim2[1]].every((x) => Number.isFinite(x) && Math.abs(x) <= 100))) {
-      throw new RangeError("Expected two gaze coordinates in [-100,100]");
-    }
-    timestamp(reactionAt);
-    timestamp(activityAt);
-    const timeline = mode === "idle" ? null : phraseTimeline(text, mode === "typing", language);
-    if (timeline) {
-      timeline.cues.forEach(Object.freeze);
-      Object.freeze(timeline.cues);
-      Object.freeze(timeline);
-    }
-    const { onset, holdMs, release } = DEFAULT_SETTINGS;
-    const duration = Math.max(
-      timeline ? activityAt + timeline.duration : 0,
-      reaction ? reactionAt + onset + holdMs + release : 0
-    );
-    return Object.freeze({
-      settings: Object.freeze({ mood, energy: amount(energy), stress: amount(stress), intensity: amount(intensity) }),
-      relation: Object.freeze({ trust: amount(trust), close: amount(close), mask: amount(mask) }),
-      reaction,
-      reactionAt,
-      activityAt,
-      mode,
-      timeline,
-      duration,
-      idle: !!idle,
-      idleProfile: normalizeIdle(idleProfile),
-      loop: !!loop,
-      muted: !!muted,
-      aim: aim2 && Object.freeze([...aim2])
-    });
-  }
-  function freezeFrame(person, timeMs, pose) {
-    const resolved = { ...pose };
-    if (pose.hairSwing) resolved.hairSwing = Object.freeze([...pose.hairSwing]);
-    if (pose.target) resolved.target = Object.freeze([...pose.target]);
-    return Object.freeze({ person, timeMs, pose: Object.freeze(resolved) });
-  }
-  function scenePose(person, scene, timeMs, idleProfile, stepMs) {
-    const { settings, relation, reaction, reactionAt, activityAt, idle } = scene;
-    const age = timestamp(timeMs) - reactionAt;
-    const base = emotionalPose(settings, relation, reaction ?? "Powitanie", reaction && age >= 0 ? age : null, person.identity);
-    const pose = samplePerformance(person, {
-      ...scene,
-      base,
-      time: idle ? timeMs : null,
-      activityTime: timeMs - activityAt,
-      idleProfile,
-      stepMs
-    });
-    return pose;
-  }
-  function sampleFrame(person, scene, timeMs, { stepMs = 0 } = {}) {
-    const idleProfile = normalizeIdle(scene.idleProfile);
-    const pose = scenePose(person, scene, timeMs, idleProfile, stepMs);
-    if (scene.idle) {
-      pose.hairSwing = poseHairSwing(
-        (ago) => ago ? scenePose(person, scene, Math.max(0, timeMs - ago), idleProfile, stepMs) : pose,
-        { weight: idleProfile.weights.hair }
-      );
-    }
-    return freezeFrame(person, timeMs, pose);
-  }
-  var signed = (value) => Math.max(-100, Math.min(100, value));
-  function samplePerformance(person, {
-    emotion,
-    transition,
-    base,
-    mode = "idle",
-    timeline,
-    time = null,
-    activityTime = time ?? 0,
-    actor = person.actorIndex ?? 0,
-    loop = false,
-    muted = false,
-    open = -1,
-    aim: aim2 = null,
-    adjustments = {},
-    viseme = "AUTO",
-    articulation = 100,
-    gestures = 65,
-    jawRange = 100,
-    expression = 1,
-    motion = 1,
-    blinkSpeed = 1,
-    idle = true,
-    idleProfile,
-    stepMs = 0,
-    motionRate = 1
-  } = {}) {
-    const pose = base ? { ...base } : expressionAt(emotion, time, transition);
-    const active = timeline && mode !== "idle" && !(muted && mode === "speech") && activityTime >= 0 && (loop || activityTime < timeline.duration);
-    if (!active) mode = "idle";
-    if (active) {
-      applyActivity(pose, mode, timeline, activityTime % timeline.duration, articulation, gestures, actor);
-    } else if (viseme !== "AUTO") {
-      applyViseme(pose, viseme, articulation);
-    } else if (open >= 0) {
-      pose.open = pose.jaw = open;
-    }
-    pose.open ??= 0;
-    pose.jaw = Math.max(0, Math.min(100, (pose.jaw ?? pose.open) * (jawRange / 100)));
-    if (pose.seal === 100) pose.open = pose.jaw = 0;
-    const intentX = pose.gaze ?? 0, intentY = pose.vertical ?? 0;
-    const profile = normalizeIdle(idleProfile);
-    const idleTime = idle ? time : null;
-    perform(pose, person.identity, idleTime, { mode, expression, motion, blinkSpeed, idleProfile: profile, stepMs, motionRate });
-    for (const key of ["cornerL", "cornerR", "cheekL", "cheekR"]) {
-      if (!adjustments[key]) continue;
-      const cheek = key.startsWith("cheek");
-      const amount2 = (pose[key] ?? (cheek ? pose.cheek : 0) ?? 0) + adjustments[key];
-      pose[key] = Math.max(cheek ? 0 : -100, Math.min(100, amount2));
-    }
-    const focus = attentionAt(person.identity, idleTime, profile.spacing);
-    const attention = motion * (mode === "typing" ? 0.09 : mode === "speech" ? 0.52 : 1);
-    const manual = mode === "typing" ? null : aim2;
-    const { eyes: eyes2, turn } = profile.weights;
-    pose.gaze = manual?.[0] ?? signed(intentX + focus.gaze * attention * eyes2);
-    pose.vertical = manual?.[1] ?? signed(intentY + focus.vertical * attention * eyes2);
-    pose.followYaw = manual || !turn ? 0 : focus.yaw * attention * turn;
-    pose.followPitch = manual || !turn ? 0 : focus.pitch * attention * turn;
-    pose.lids = signed(pose.lids);
-    pose.tilt = signed(pose.tilt ?? 0);
-    return pose;
-  }
-
-  // studio/sculpt-mesh.js
-  var materials = [
-    "skin",
-    "sclera",
-    "iris",
-    "pupil",
-    "brow",
-    "crease",
-    "wet",
-    "fabric",
-    "trim",
-    "upper",
-    "lower",
-    "mouth",
-    "teeth",
-    "tongue",
-    "hair",
-    "frame",
-    "hat",
-    "nostril"
-  ];
-  function meshBuffer() {
-    let vertices = new Float32Array(7 * 4e4), indices = new Uint32Array(24e4);
-    let weights;
-    let length = 0, count = 0;
-    function grid(name, columns, rows, position) {
-      const material = materials.indexOf(name);
-      if (material < 0) throw new Error("Missing material " + name);
-      const start = length, stride = columns + 1;
-      const required = 7 * (start + stride * (rows + 1));
-      if (required > vertices.length) {
-        const next = new Float32Array(Math.max(vertices.length * 2, required));
-        next.set(vertices);
-        vertices = next;
-      }
-      const strands = name === "hair";
-      if (strands && (!weights || weights.length < required / 7)) {
-        const next = new Float32Array(vertices.length / 7);
-        if (weights) next.set(weights);
-        weights = next;
-      }
-      const cells = count + 6 * columns * rows;
-      if (cells > indices.length) {
-        const next = new Uint32Array(Math.max(indices.length * 2, cells));
-        next.set(indices);
-        indices = next;
-      }
-      for (let j = 0; j <= rows; j++) for (let i = 0; i <= columns; i++) {
-        const p = position(i / columns, j / rows), offset = 7 * length++;
-        vertices[offset] = p[0];
-        vertices[offset + 1] = p[1];
-        vertices[offset + 2] = p[2];
-        vertices[offset + 6] = material;
-        if (strands) weights[length - 1] = p[3] ?? 0;
-        if (i && j) {
-          const d = length - 1, a = d - stride - 1;
-          indices[count++] = a;
-          indices[count++] = a + 1;
-          indices[count++] = d;
-          indices[count++] = a;
-          indices[count++] = d;
-          indices[count++] = d - 1;
-        }
-      }
-      const v = vertices;
-      for (let j = 0; j <= rows; j++) {
-        const first = 7 * (start + j * stride), last = first + 7 * columns;
-        const wrap = Math.abs(v[first] - v[last]) + Math.abs(v[first + 1] - v[last + 1]) + Math.abs(v[first + 2] - v[last + 2]) < 1e-3;
-        for (let i = 0; i <= columns; i++) {
-          const k = first + i * 7;
-          let l = i ? k - 7 : wrap ? last - 7 : k, r = i < columns ? k + 7 : wrap ? first + 7 : k;
-          const t = j ? k - stride * 7 : k, b = j < rows ? k + stride * 7 : k;
-          if ((j === 0 || j === rows) && Math.abs(v[l] - v[r]) + Math.abs(v[l + 1] - v[r + 1]) + Math.abs(v[l + 2] - v[r + 2]) < 1e-3) {
-            l += j === 0 ? stride * 7 : -stride * 7;
-            r += j === 0 ? stride * 7 : -stride * 7;
-          }
-          const ax = v[r] - v[l], ay = v[r + 1] - v[l + 1], az = v[r + 2] - v[l + 2];
-          const bx = v[b] - v[t], by = v[b + 1] - v[t + 1], bz = v[b + 2] - v[t + 2];
-          const x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
-          const norm = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
-          v[k + 3] = x * norm;
-          v[k + 4] = y * norm;
-          v[k + 5] = z * norm;
-        }
-      }
-    }
-    return {
-      grid,
-      clear() {
-        length = 0;
-        count = 0;
-      },
-      get vertices() {
-        return vertices.subarray(0, length * 7);
-      },
-      get flexibility() {
-        return weights?.subarray(0, length);
-      },
-      get indices() {
-        return indices.subarray(0, count);
-      }
-    };
-  }
-  function oval(mesh, name, center, radii, steps = 20) {
-    mesh.grid(name, steps, Math.ceil(steps * 0.6), (u, v) => {
-      const a = 2 * Math.PI * u, angle = Math.PI * v;
-      return [
-        center[0] + radii[0] * Math.sin(angle) * Math.sin(a),
-        center[1] - radii[1] * Math.cos(angle),
-        center[2] + radii[2] * Math.sin(angle) * Math.cos(a)
-      ];
-    });
-  }
-  function skinSurface(columns = 176, rows = 128) {
-    const mesh = meshBuffer(), stride = columns + 1;
-    let vertices, analytic;
-    const left = new Uint16Array(rows + 1), right = new Uint16Array(rows + 1);
-    function cell(j, x) {
-      let a = left[j], b = right[j];
-      const start = j * stride;
-      while (b - a > 1) {
-        const i = a + b >> 1;
-        if (vertices[(start + i) * 7] < x) a = i;
-        else b = i;
-      }
-      return (start + a) * 7;
-    }
-    function triangle(x, y, a, b, c) {
-      const v = vertices;
-      const bx = v[b] - v[a], by = v[b + 1] - v[a + 1];
-      const cx = v[c] - v[a], cy = v[c + 1] - v[a + 1];
-      const det = bx * cy - cx * by;
-      if (det < 1e-8) return;
-      const dx = x - v[a], dy = y - v[a + 1];
-      const u = (dx * cy - dy * cx) / det, w = (dy * bx - dx * by) / det;
-      if (u >= -1e-6 && w >= -1e-6 && u + w <= 1.000001)
-        return v[a + 2] + u * (v[b + 2] - v[a + 2]) + w * (v[c + 2] - v[a + 2]);
-    }
-    function depth(x, y) {
-      const v = vertices;
-      let low = 0, high = rows;
-      while (high - low > 1) {
-        const j = low + high >> 1, k = cell(j, x);
-        const t = Math.max(0, Math.min(1, (x - v[k]) / (v[k + 7] - v[k])));
-        if (v[k + 1] + t * (v[k + 8] - v[k + 1]) < y) low = j;
-        else high = j;
-      }
-      const z = stripDepth(low, x, y);
-      if (z !== void 0) return z;
-      for (let d = 1; d <= 3; d++) {
-        const near = stripDepth(low - d, x, y) ?? stripDepth(low + d, x, y);
-        if (near !== void 0) return near;
-      }
-      return analytic(x, y);
-    }
-    function stripDepth(j, x, y) {
-      if (j < 0 || j >= rows) return;
-      const first = cell(j, x), last = cell(j + 1, x) - stride * 7;
-      for (let a = Math.min(first, last); a <= Math.max(first, last); a += 7) {
-        const c = a + stride * 7, d = c + 7;
-        const z = triangle(x, y, a, a + 7, d) ?? triangle(x, y, a, d, c);
-        if (z !== void 0) return z;
-      }
-    }
-    function rebuild(head) {
-      analytic = head.depth;
-      mesh.clear();
-      mesh.grid("skin", columns, rows, head.point);
-      vertices = mesh.vertices;
-      mesh.skinGrid = [stride, vertices[1], vertices[7 * stride + 1] - vertices[1]];
-      for (let j = 0; j <= rows; j++) {
-        let a = columns >> 1, b = a;
-        const offset = j * stride;
-        while (a > 0 && vertices[(offset + a - 1) * 7] < vertices[(offset + a) * 7]) a--;
-        while (b < columns && vertices[(offset + b + 1) * 7] > vertices[(offset + b) * 7]) b++;
-        left[j] = a;
-        right[j] = b;
-      }
-    }
-    return { mesh, depth, rebuild };
-  }
-
-  // studio/post-guides.js
-  var ids = Object.fromEntries(materials.map((key, i) => [key, i]));
-  var { sclera, iris, pupil, brow, crease, fabric, trim, upper, lower, mouth, teeth, hair, frame, hat, nostril } = ids;
-  function sampleCount(size3) {
-    return size3 <= 48 ? 7 : size3 <= 96 ? 5 : size3 <= 192 ? 3 : 1;
-  }
-  function svgGuide(svg, side) {
-    const copy = svg.cloneNode(true);
-    copy.setAttribute("width", side);
-    copy.setAttribute("height", side);
-    copy.removeAttribute("style");
-    for (const node of copy.querySelectorAll("image,foreignObject,[data-layer=iris-fibers],[data-layer=hair-detail]"))
-      node.remove();
-    const paint = (selector, kind, line = false) => {
-      for (const node of copy.querySelectorAll(selector)) {
-        if (node.closest("defs,clipPath,mask")) continue;
-        node.style.cssText = "visibility:visible;opacity:1;stroke-opacity:1;fill-opacity:1;" + (line ? "fill:none;stroke:" : "stroke:none;fill:") + "rgb(0,0," + kind * 12 + ")";
-      }
-    };
-    const style = document.createElementNS(svg.namespaceURI, "style");
-    style.textContent = "svg{shape-rendering:crispEdges} path,rect,circle,ellipse,polygon{visibility:hidden} clipPath *,mask *{visibility:visible}";
-    copy.prepend(style);
-    paint('[data-layer="hair-back"] path,[data-layer="hair-back"]:is(path)', hair);
-    paint('[data-layer="neck-skin"],[data-layer="skin"] path,[data-layer="skin"]:is(path)', ids.skin);
-    paint('[data-layer="shirt-fabric"]', fabric);
-    paint('[data-layer="outfit-collar"] path:not([fill=none])', trim);
-    paint('[data-layer="beard"] g[mask]>path:first-child,[data-layer="moustache"]', hair);
-    paint('[data-layer^="brow-"] path:not([fill=none])', brow);
-    paint('[data-layer^="lid-"]>path:not([data-layer]):not([fill=none])', sclera);
-    paint('[data-layer^="iris-"]>circle:first-child', iris);
-    paint('[data-layer^="iris-"]>circle:not(:first-child)', pupil);
-    paint('[data-layer^="lid-"]>path[fill=none]:not([data-layer])', crease, true);
-    paint('[data-layer="nostrils"]', nostril);
-    paint('[data-layer="upper-lip"]', upper);
-    paint('[data-layer="lower-lip"]', lower);
-    paint('[data-layer="mouth-interior"]', mouth);
-    paint('[data-layer="upper-teeth"]:not([opacity="0"])', teeth);
-    paint('[data-layer="lip-seam"]:not([opacity="0"])', upper, true);
-    paint('[data-layer="glasses"]>:is(ellipse,rect,path:not([opacity]))', frame, true);
-    paint('[data-layer="hair-front"] path:not([fill=none])', hair);
-    paint('[data-layer="headwear"] path:not([fill=none])', hat);
-    return new XMLSerializer().serializeToString(copy);
-  }
-  function featureMap(kinds, size3, samples) {
-    const side = size3 * samples, count = size3 * size3;
-    const coverage = () => new Float32Array(count);
-    const rims = coverage(), lips = coverage(), dark = coverage(), light = coverage();
-    const regions = new Uint8Array(count);
-    const weights = Array.from({ length: samples }, (_, i) => 1 - Math.abs((i + 0.5) / samples - 0.5) * 1.5);
-    const total = weights.reduce((a, b) => a + b) ** 2;
-    const bins = new Float32Array(materials.length);
-    for (let y = 0; y < size3; y++) for (let x = 0; x < size3; x++) {
-      bins.fill(0);
-      for (let v = 0; v < samples; v++) {
-        const start = (y * samples + v) * side + x * samples;
-        for (let u = 0; u < samples; u++) bins[kinds[start + u]] += weights[u] * weights[v] / total;
-      }
-      const i = y * size3 + x;
-      rims[i] = bins[frame];
-      lips[i] = bins[upper];
-      dark[i] = Math.max(
-        bins[pupil] * 2 + bins[iris] * 0.65,
-        bins[brow] * 0.62,
-        bins[crease] * 1.4,
-        bins[nostril] * 2.2,
-        bins[mouth] * 1.4
-      );
-      light[i] = Math.max(bins[sclera] * 1.9, bins[teeth] * 1.35, bins[lower] * 0.35);
-      if (dark[i] + light[i] + rims[i] + lips[i] > 0.025) regions[i] = 1;
-      else if (bins[fabric] + bins[trim] > 0.5) regions[i] = 2;
-      else if (bins[hair] > 0.5) regions[i] = 3;
-      else if (bins[hat] > 0.5) regions[i] = 4;
-    }
-    const ink3 = coverage(), lift = coverage();
-    for (let i = 0; i < count; i++) {
-      const x = i % size3;
-      const l = x ? i - 1 : i, r = x < size3 - 1 ? i + 1 : i, u = i >= size3 ? i - size3 : i, d = i + size3 < count ? i + size3 : i;
-      const edge = rims[i];
-      const ridge = edge > rims[l] && edge >= rims[r] || edge > rims[u] && edge >= rims[d];
-      if (edge > 0.44 || ridge && edge > 0.115) {
-        ink3[i] = 1;
-      } else if (lips[i] > 0.13 && lips[i] > lips[u] && lips[i] >= lips[d]) {
-        ink3[i] = 0.93;
-      } else if (dark[i] > 0.19 && dark[i] >= light[i] * 0.72) {
-        ink3[i] = Math.min(0.94, dark[i] * 1.22);
-      } else if (light[i] > 0.16) {
-        lift[i] = Math.min(1, light[i]);
-      } else if (Math.max(rims[l], rims[r], rims[u], rims[d]) > 0.24) {
-        lift[i] = regions[i] === 3 ? 0.16 : 0.32;
-      } else if (regions[i] === 3 || regions[i] === 4) {
-        if ([l, r, u, d].some((j) => regions[j] !== regions[i])) ink3[i] = 0.25;
-      }
-    }
-    return { ink: ink3, lift, regions };
-  }
-
-  // studio/post-portrait.js
-  var tileRegions = /* @__PURE__ */ new WeakMap();
-  function stabilize(source, output, regions, reference, strength, width) {
-    if (!strength) return;
-    const { raw, printed, parts } = reference;
-    for (let p = 0; p < regions.length; p++) {
-      const region = regions[p], i = p * 4;
-      if (region === 1 || region !== parts[p] || !output[i + 3] || output[i + 3] !== printed[i + 3]) continue;
-      let tolerance = region === 2 ? 24 : region === 0 ? 7 : 11;
-      const delta = Math.max(
-        Math.abs(source[i] - raw[i]),
-        Math.abs(source[i + 1] - raw[i + 1]),
-        Math.abs(source[i + 2] - raw[i + 2]),
-        Math.abs(source[i + 3] - raw[i + 3]) * 0.4
-      );
-      if (region === 2 && delta > tolerance * strength / 100) {
-        let gradient2 = 0;
-        for (const q of [p - width, p + width]) if (parts[q] === 2) {
-          for (let c = 0; c < 3; c++) gradient2 = Math.max(gradient2, Math.abs(raw[i + c] - raw[q * 4 + c]));
-        }
-        tolerance += Math.min(62, gradient2 * 0.78);
-      }
-      if (delta > tolerance * strength / 100) continue;
-      output[i] = printed[i];
-      output[i + 1] = printed[i + 1];
-      output[i + 2] = printed[i + 2];
-    }
-  }
-  async function vectorKinds(snapshot, side) {
-    const image = await svgImage(snapshot);
-    const ctx = surface(side).getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(image, 0, 0, side, side);
-    const data = ctx.getImageData(0, 0, side, side).data;
-    const kinds = new Uint8Array(side * side);
-    for (let i = 0; i < kinds.length; i++) kinds[i] = Math.round(data[i * 4 + 2] / 12);
-    return kinds;
-  }
-  function capture(draw, canvas, size3, fx, reference = null, baseline = false) {
-    const guided = fx.features > 0 || fx.stability > 0;
-    const samples = guided ? sampleCount(size3) : 1;
-    function finish(source, kinds, depth, anchor) {
-      const tile = raster(source, size3);
-      const context = tile.getContext("2d");
-      const pixels = context.getImageData(0, 0, size3, size3);
-      const features = guided ? featureMap(kinds, size3, samples) : null;
-      const raw = baseline || anchor ? pixels.data.slice() : null;
-      processPixels(pixels, fx, depth, features);
-      if (baseline) return { raw, printed: pixels.data, parts: features.regions };
-      if (anchor) stabilize(raw, pixels.data, features.regions, anchor, fx.stability, size3);
-      context.putImageData(pixels, 0, 0);
-      if (features) tileRegions.set(tile, features.regions);
-      return tile;
-    }
-    if (canvas) {
-      const guide = guided || fx.depth && fx.edges ? draw.readGuide(size3, samples) : null;
-      return finish(canvas, guide?.kinds, guide?.depth, reference);
-    }
-    const side = size3 * samples;
-    return Promise.all([svgImage(draw.snapshot(800)), guided ? vectorKinds(draw.guide(side), side) : null, reference]).then(([source, kinds, anchor]) => finish(source, kinds, null, anchor));
-  }
-  var references = /* @__PURE__ */ new WeakMap();
-  function drawPortrait(draw, canvas, frame2, view, options2, crop) {
-    function paint(sample, settings) {
-      const svg = draw(sample, settings);
-      if (svg && crop) svg.setAttribute("viewBox", crop);
-      return svg;
-    }
-    if (options2?.fx.stability > 0) {
-      const { size: size3, fx } = options2, { person } = frame2;
-      const { playing, hairSwing: hairSwing2, ...fixed } = view;
-      const key = JSON.stringify([size3, fx, crop, fixed]);
-      const cached = references.get(draw);
-      if (cached?.person !== person || cached.key !== key) {
-        paint({ person, pose: samplePerformance(person) }, fixed);
-        references.set(draw, { person, key, image: capture(draw, canvas, size3, fx, null, true) });
-      }
-    }
-    return paint(frame2, view);
-  }
-  function portraitTile(draw, canvas, size3, fx) {
-    const anchor = fx.stability > 0 ? references.get(draw)?.image : null;
-    return capture(draw, canvas, size3, fx, anchor);
-  }
-
-  // studio/post-profiles.js
-  var fxProfiles = {
-    vga: {
-      name: "VGA ’92",
-      size: 128,
-      hint: "Przygodówka PC. Ciepła skóra i delikatny raster w półcieniach.",
-      fx: { palette: "vga", dither: "bayer", amount: 70, contrast: 9, saturation: 12, edges: 75, depth: true, alpha: 128, stability: 80, features: 62 }
-    },
-    amiga: {
-      name: "Amiga ’91",
-      size: 96,
-      hint: "16 kolorów. Miedziane światło, fioletowe cienie i wyraźna kratka.",
-      fx: { palette: "amiga", dither: "bayer2", amount: 96, contrast: 13, saturation: 22, edges: 85, depth: true, alpha: 128, stability: 85, features: 78 }
-    },
-    psx: {
-      name: "PSX ’95",
-      size: 192,
-      hint: "Kolor 15-bitowy. Macierz PSX 4 × 4 zostawia drobne ziarno na gładkich powierzchniach.",
-      fx: { palette: "none", levels: 32, dither: "psx", amount: 100, contrast: 12, saturation: 14, edges: 28, depth: true, alpha: 128, stability: 45, features: 25 }
-    },
-    neon: {
-      name: "Neon ’97",
-      size: 128,
-      hint: "Nocne światło. Róż i turkus ze stałym ziarnem bez regularnej siatki.",
-      fx: { palette: "neon", dither: "blue", amount: 85, contrast: 14, saturation: 24, edges: 80, depth: true, alpha: 128, stability: 75, features: 67 }
-    },
-    lcd: {
-      name: "LCD · 4 tony",
-      size: 64,
-      hint: "Cztery odcienie zieleni i mocne kontury na małym ekranie.",
-      fx: { palette: "handheld", dither: "bayer", amount: 72, contrast: 20, saturation: -100, edges: 95, depth: true, alpha: 128, stability: 92, features: 95 }
-    },
-    ink: {
-      name: "Tusz · 1 bit",
-      size: 128,
-      hint: "Dwa kolory. Atkinson daje mocne plamy tuszu. Najlepszy do pojedynczych klatek.",
-      fx: { palette: "ink", dither: "atkinson", amount: 100, contrast: 8, saturation: -100, edges: 65, depth: true, alpha: 128, stability: 90, features: 84 }
-    }
-  };
-
-  // studio/human-anatomy.js
-  var clamp5 = (t) => Math.min(1, Math.max(0, t));
-  function anatomyFor(person) {
-    const identity = person.identity, face = person.face;
-    const rng = randomSource("planes/" + identity.phase);
-    const delicate = person.gender === "female" ? 1 : 0;
-    const square = face.head.id === "head13" ? 1 : face.head.id === "head17" ? -1 : 0;
-    const fat = face.fatness - 0.46;
-    const cranialShape = 2 * rng() - 1;
-    const jawShape = clamp5((0.62 * cranialShape + 0.78 * (2 * rng() - 1) + 1) / 2) * 2 - 1;
-    const cheekShape = clamp5((0.55 * cranialShape + 0.84 * (2 * rng() - 1) + 1) / 2) * 2 - 1;
-    const midfaceShape = clamp5((0.52 * cranialShape + 0.85 * (2 * rng() - 1) + 1) / 2) * 2 - 1;
-    const chinShape = 0.58 * jawShape + 0.42 * cranialShape;
-    const skullWidth = 0.974 + 0.074 * cranialShape + fat * 0.108 - 0.012 * delicate;
-    const chinScale = 0.94 + 0.13 * chinShape;
-    const cheekWidth = 0.011 + 0.024 * (0.5 + 0.5 * cheekShape), templeWidth = 0.014 + 0.018 * (0.5 + 0.5 * cranialShape);
-    const jawAngle = 0.04 * jawShape;
-    const faceLength = (rng() - 0.5) * 21 - 14 * delicate;
-    const noseProjection = 0.93 + 0.085 * midfaceShape - 0.09 * delicate;
-    const midfaceProjection = 3.5 + 2.7 * (0.5 + 0.5 * midfaceShape);
-    const chinProjection = 3 + 4.5 * (0.5 + 0.5 * chinShape);
-    const occiputShape = 0.045 * cranialShape;
-    const bridgeSpan = 14 + 6 * rng();
-    const eyeSpacing = identity.spacing * 0.7 + cranialShape * 3.2;
-    const orbitalDepth = 9 + 4 * rng() - delicate * 1.4;
-    const jawSoftness = 0.041 * square - 0.069 * delicate;
-    const bridgeHeight = 22 + 8 * rng(), cheekHeight = 5 + 4 * rng(), cant = (rng() - 0.5) * 5;
-    const brow2 = rng(), root = rng(), arch = rng(), rimSlope = 0.23 + 0.08 * rng();
-    const wide = face.nose.id === "nose3", noseSize = face.nose.size;
-    const noseWidth = (wide ? 1.17 : 0.96) * (0.42 + 0.65 * noseSize) * identity.noseWidth;
-    const noseLength = (wide ? 0.91 : 1.04) * (0.46 + 0.6 * noseSize);
-    const { eyeY, eyeSkew, eyeWidth, lidSkew, noseX, noseY, mouthWidth, mouthY, jawWidth } = identity;
-    const eyeHalfSpan = 59 + eyeSpacing;
-    const eyeHalfWidth = (27.78 + 0.38 * (Math.abs(eyeHalfSpan) - 59)) * (1 + 0.61 * (eyeWidth - 1));
-    const eyeSlope = 1.8 + 3.8 * Math.sin(identity.phase * 2 * Math.PI);
-    const mouthSpan = 0.55 * (1 + 0.71 * (mouthWidth - 1)) * (1 + 0.042 * cranialShape + 0.023 * jawShape);
-    return Object.freeze({
-      cranialShape,
-      jawShape,
-      cheekShape,
-      midfaceShape,
-      chinShape,
-      skullWidth,
-      chinScale,
-      cheekWidth,
-      templeWidth,
-      jawAngle,
-      faceLength,
-      noseProjection,
-      midfaceProjection,
-      chinProjection,
-      occiputShape,
-      bridgeSpan,
-      orbitalDepth,
-      jawSoftness,
-      bridgeHeight,
-      cheekHeight,
-      cant,
-      brow: brow2,
-      root,
-      arch,
-      rimSlope,
-      delicate,
-      fat,
-      jawWidth,
-      eyeSpacing,
-      eyeHalfSpan,
-      eyeHalfWidth,
-      eyeY,
-      eyeSkew,
-      eyeWidth,
-      eyeSlope,
-      lidSkew,
-      eyeSize: face.eye.size,
-      wide,
-      noseFlip: !!face.nose.flip,
-      noseSize,
-      noseWidth,
-      noseLength,
-      noseX,
-      noseY,
-      mouthSpan,
-      mouthWidth,
-      mouthY
-    });
-  }
-
-  // studio/human-appearance.js
-  function freezeTree(value) {
-    if (value && typeof value === "object") {
-      for (const child of Object.values(value)) freezeTree(child);
-      Object.freeze(value);
-    }
-    return value;
-  }
-  function resolvePerson(person, id = person.id, actorIndex = person.actorIndex) {
-    if (typeof id !== "string" || !id.trim()) throw new TypeError("Expected a stable actor id");
-    if (!Number.isInteger(actorIndex) || actorIndex < 0) throw new RangeError("Invalid actor index");
-    const identity = person.identity ?? identityFor(id);
-    const hair2 = randomSource("hair3d/" + identity.phase);
-    const hairPhase = hair2() * (2 * Math.PI);
-    const partSide = hair2() > 0.5 ? 1 : -1;
-    const { face, gender, build = "athletic", stature = "average", top = "#48667b" } = person;
-    const appearance = {
-      cut: person.cut ?? person.hair,
-      partSide,
-      hairPhase,
-      beard: person.beard ?? null,
-      glasses: person.glasses ?? null,
-      hat: person.hat ?? null,
-      freckles: face.miscLine?.id === "freckles1",
-      build,
-      stature,
-      outfit: person.outfit ?? (gender === "female" ? build === "slim" ? "v" : "scoop" : "crew"),
-      skin: person.skin ?? face.body?.color,
-      hairColor: person.hairColor ?? face.hair?.color,
-      irisColor: person.irisColor ?? "#50392d",
-      hatColor: person.hatColor ?? top,
-      top,
-      accent: person.accent ?? "#c6b79f"
-    };
-    const resolved = { ...person, id, actorIndex, identity, appearance };
-    resolved.anatomy = anatomyFor(resolved);
-    return freezeTree(JSON.parse(JSON.stringify(resolved)));
-  }
-
-  // studio/npc-faces.json
-  var npc_faces_default = [
-    {
-      fatness: 0.34,
-      teamColors: [
-        "#89bfd3",
-        "#7a1319",
-        "#07364f"
-      ],
-      hairBg: {
-        id: "none"
-      },
-      body: {
-        id: "body",
-        color: "#f0c5a3",
-        size: 0.96
-      },
-      jersey: {
-        id: "baseball"
-      },
-      ear: {
-        id: "ear1",
-        size: 0.57
-      },
-      head: {
-        id: "head17",
-        shave: "rgba(0,0,0,0)"
-      },
-      eyeLine: {
-        id: "none"
-      },
-      smileLine: {
-        id: "none",
-        size: 0.58
-      },
-      miscLine: {
-        id: "none"
-      },
-      facialHair: {
-        id: "none"
-      },
-      eye: {
-        id: "eye13",
-        angle: 1,
-        size: 0.88
-      },
-      eyebrow: {
-        id: "eyebrow1",
-        angle: 2
-      },
-      hair: {
-        id: "bald",
-        color: "#272421",
-        flip: true
-      },
-      mouth: {
-        id: "mouth3",
-        flip: false
-      },
-      nose: {
-        id: "nose2",
-        size: 0.9,
-        flip: false
-      },
-      glasses: {
-        id: "none"
-      },
-      accessories: {
-        id: "none"
-      }
-    },
-    {
-      fatness: 0.42,
-      teamColors: [
-        "#89bfd3",
-        "#7a1319",
-        "#07364f"
-      ],
-      hairBg: {
-        id: "none"
-      },
-      body: {
-        id: "body4",
-        color: "#fedac7",
-        size: 0.91
-      },
-      jersey: {
-        id: "baseball"
-      },
-      ear: {
-        id: "ear2",
-        size: 0.98
-      },
-      head: {
-        id: "female1",
-        shave: "rgba(0,0,0,0)"
-      },
-      eyeLine: {
-        id: "none"
-      },
-      smileLine: {
-        id: "none",
-        size: 0.5
-      },
-      miscLine: {
-        id: "freckles1"
-      },
-      facialHair: {
-        id: "none"
-      },
-      eye: {
-        id: "female7",
-        angle: 0,
-        size: 0.88
-      },
-      eyebrow: {
-        id: "female10",
-        angle: 3
-      },
-      hair: {
-        id: "female4",
-        color: "#272421",
-        flip: true
-      },
-      mouth: {
-        id: "smile3",
-        flip: false
-      },
-      nose: {
-        id: "nose2",
-        size: 0.78,
-        flip: false
-      },
-      glasses: {
-        id: "none"
-      },
-      accessories: {
-        id: "none"
-      }
-    },
-    {
-      fatness: 0.76,
-      teamColors: [
-        "#89bfd3",
-        "#7a1319",
-        "#07364f"
-      ],
-      hairBg: {
-        id: "none"
-      },
-      body: {
-        id: "body4",
-        color: "#5c3937",
-        size: 1.1
-      },
-      jersey: {
-        id: "baseball"
-      },
-      ear: {
-        id: "ear1",
-        size: 1.18
-      },
-      head: {
-        id: "head7",
-        shave: "rgba(0,0,0,0)"
-      },
-      eyeLine: {
-        id: "none"
-      },
-      smileLine: {
-        id: "none",
-        size: 1.66
-      },
-      miscLine: {
-        id: "none"
-      },
-      facialHair: {
-        id: "none"
-      },
-      eye: {
-        id: "eye9",
-        angle: 3,
-        size: 0.88
-      },
-      eyebrow: {
-        id: "eyebrow7",
-        angle: -3
-      },
-      hair: {
-        id: "afro2",
-        color: "#272421",
-        flip: true
-      },
-      mouth: {
-        id: "mouth2",
-        flip: true
-      },
-      nose: {
-        id: "nose3",
-        size: 1,
-        flip: false
-      },
-      glasses: {
-        id: "none"
-      },
-      accessories: {
-        id: "none"
-      }
-    },
-    {
-      fatness: 0.28,
-      teamColors: [
-        "#89bfd3",
-        "#7a1319",
-        "#07364f"
-      ],
-      hairBg: {
-        id: "none"
-      },
-      body: {
-        id: "body",
-        color: "#eab687",
-        size: 0.86
-      },
-      jersey: {
-        id: "baseball"
-      },
-      ear: {
-        id: "ear1",
-        size: 0.79
-      },
-      head: {
-        id: "head13",
-        shave: "rgba(0,0,0,0)"
-      },
-      eyeLine: {
-        id: "none"
-      },
-      smileLine: {
-        id: "none",
-        size: 1.33
-      },
-      miscLine: {
-        id: "freckles1"
-      },
-      facialHair: {
-        id: "none"
-      },
-      eye: {
-        id: "female6",
-        angle: -1,
-        size: 0.88
-      },
-      eyebrow: {
-        id: "eyebrow20",
-        angle: -2
-      },
-      hair: {
-        id: "afro2",
-        color: "#0f0902",
-        flip: true
-      },
-      mouth: {
-        id: "smile3",
-        flip: false
-      },
-      nose: {
-        id: "nose2",
-        size: 0.75,
-        flip: false
-      },
-      glasses: {
-        id: "none"
-      },
-      accessories: {
-        id: "none"
-      }
-    }
-  ];
-
-  // studio/portrait-people.js
-  var cast = [
-    { id: "Marek", name: "Marek", gender: "male", hair: "crop", hairColor: "#735337", skin: "#eab98f", top: "#48667b", build: "slim", stature: "tall" },
-    { id: "Marta", name: "Marta", gender: "female", hair: "bob", hairColor: "#302320", skin: "#f6d2b4", top: "#873f43", build: "athletic", stature: "average" },
-    { id: "Robert", name: "Robert", gender: "male", hair: "buzz", hairColor: "#222020", skin: "#b8764a", top: "#646d43", build: "stocky", stature: "average" },
-    { id: "Ania", name: "Ania", gender: "female", hair: "ponytail", hairColor: "#8b432d", skin: "#d69a6b", top: "#77598c", build: "slim", stature: "short" }
-  ];
-  var actors = cast.map((person, index) => resolvePerson({ ...person, face: npc_faces_default[index] }, person.id, index));
-
-  // studio/portrait-cast.js
-  var IRIS_PALETTE = Object.freeze([
-    "#493126",
-    "#63432f",
-    "#77533b",
-    "#8a6244",
-    "#3e2b24",
-    "#51402b",
-    "#6e5933",
-    "#897141",
-    "#a1844e",
-    "#544a35",
-    "#46533a",
-    "#596b42",
-    "#718250",
-    "#85885b",
-    "#445c58",
-    "#52736d",
-    "#63827a",
-    "#526b85",
-    "#6f8494",
-    "#798078"
-  ]);
-  var hats = {
-    beanie: "Czapka z dzianiny",
-    cap: "Bejsbolówka",
-    beret: "Beret",
-    bucket: "Kapelusz rybacki",
-    flatcap: "Kaszkiet",
-    fedora: "Fedora"
-  };
-  var outfits = ["hoodie", "blazer", "zip", "stripes", "scarf", "polo", "sweater", "denim"];
-  var colors = [
-    ["#384f68", "#d7b983"],
-    ["#843c48", "#edd4af"],
-    ["#436457", "#d1c488"],
-    ["#67547a", "#c8bad1"],
-    ["#a25532", "#eedcc0"],
-    ["#405563", "#97bec3"],
-    ["#b08444", "#423035"],
-    ["#56543d", "#d8d1b3"],
-    ["#3b3948", "#b96c61"],
-    ["#397178", "#dedcc6"],
-    ["#794f42", "#e5b075"],
-    ["#766966", "#e4d7b8"]
-  ];
-  var hairColors = ["#35251f", "#825236", "#4e3427", "#aa693e", "#b7905b", "#282026", "#773b2c", "#625049", "#c3a472"];
-  function personById(people, id) {
-    return people.find((person) => person.id === id);
-  }
-  function galleryPlan(seed) {
-    const random = randomSource(seed);
-    const draws = Array.from({ length: 78 }, random);
-    function shuffle(offset, items) {
-      const list = [...items];
-      for (let i = list.length - 1; i > 0; i--) {
-        const j = Math.floor(draws[offset++] * (i + 1));
-        [list[i], list[j]] = [list[j], list[i]];
-      }
-      return list;
-    }
-    const iris2 = shuffle(0, IRIS_PALETTE);
-    const headwear = [];
-    const firstHat = Math.floor(draws[24] * 3);
-    shuffle(19, Object.keys(hats)).forEach((hat2, i) => {
-      headwear[firstHat + 3 * i] = hat2;
-    });
-    const wardrobe = shuffle(25, outfits);
-    const palette3 = shuffle(32, colors);
-    const cuts2 = {
-      male: shuffle(43, ["crop", "buzz", "waves", "curls", "sidepart", "pixie", "crop", "buzz", "sidepart", "waves"]),
-      female: shuffle(52, ["bob", "ponytail", "waves", "curls", "long", "bun", "pixie", "long", "bob", "ponytail"])
-    };
-    const specs = shuffle(61, ["round", "square", "oval", "round", "square"]).reverse();
-    const framesAt = shuffle(65, [0, 1, 2, 3]).concat(Math.floor(draws[68] * 4));
-    const beards = shuffle(69, ["stubble", "beard", "goatee", null, null, null, null, null, null, null]);
-    return Array.from({ length: 20 }, (_, actorIndex) => {
-      const gender = actorIndex % 2 === 0 ? "male" : "female";
-      const slot = Math.floor(actorIndex / 2);
-      const group = Math.floor(actorIndex / 4);
-      const shift = [0, 3, 5][Math.floor(actorIndex / outfits.length)];
-      const beard = gender === "male" ? beards[slot] : null;
-      const [base, skin, hair2, hatColor] = Array.from({ length: 4 }, random);
-      const darkHair = beard ? random() : null;
-      const [head, nose, eyebrow, fatness, eyeSize, noseSize] = Array.from({ length: 6 }, random);
-      return {
-        actorIndex,
-        id: seed + "/" + actorIndex,
-        gender,
-        cut: cuts2[gender][slot],
-        beard,
-        hat: headwear[actorIndex],
-        glasses: actorIndex % 4 === framesAt[group] ? specs[group] : null,
-        outfit: wardrobe[(actorIndex + shift) % outfits.length],
-        colors: palette3[actorIndex < colors.length ? actorIndex : actorIndex - colors.length + 3],
-        irisColor: iris2[actorIndex],
-        base,
-        skin,
-        hair: hair2,
-        hatColor,
-        darkHair,
-        head,
-        nose,
-        eyebrow,
-        fatness,
-        eyeSize,
-        noseSize
-      };
-    });
-  }
-  var pick = (pool, draw) => pool[Math.floor(draw * pool.length)];
-  var size = (draw, min, max) => Math.round((min + draw * (max - min)) * 100) / 100;
-  function variants(cast2, seed) {
-    if (typeof seed !== "string" || !seed.trim()) throw new TypeError("seed must be a nonempty string");
-    if (!Array.isArray(cast2) || cast2.length < 2) throw new TypeError("cast must include male and female prototypes");
-    const presets2 = [...cast2].sort((a, b) => {
-      const order = (a.actorIndex ?? Infinity) - (b.actorIndex ?? Infinity);
-      if (order) return order;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-    });
-    const pools = {
-      male: presets2.filter((person) => person?.gender === "male"),
-      female: presets2.filter((person) => person?.gender === "female")
-    };
-    if (!pools.male.length || !pools.female.length) throw new TypeError("cast must include both male and female prototypes");
-    return galleryPlan(seed).map((plan) => {
-      const { actorIndex, gender, cut } = plan;
-      const base = pick(pools[gender], plan.base);
-      const face = {
-        ...base.face,
-        head: pick(presets2, plan.head).face.head,
-        nose: { ...pick(presets2, plan.nose).face.nose, size: size(plan.noseSize, 0.72, 1.08) },
-        eyebrow: pick(presets2, plan.eyebrow).face.eyebrow,
-        fatness: size(plan.fatness, 0.2, 0.76),
-        eye: { ...base.face.eye, size: size(plan.eyeSize, 0.82, 1.02) }
-      };
-      const customCut = !["crop", "buzz", "bob", "ponytail"].includes(cut);
-      return resolvePerson({
-        ...base,
-        face,
-        identity: void 0,
-        name: "NPC " + String(actorIndex + 1).padStart(2, "0"),
-        skin: pick(presets2, plan.skin).skin,
-        cut: customCut ? cut : void 0,
-        hair: customCut ? "crop" : cut,
-        hairColor: plan.beard ? pick(hairColors.slice(0, 4), plan.darkHair) : pick(hairColors, plan.hair),
-        outfit: plan.outfit,
-        top: plan.colors[0],
-        accent: plan.colors[1],
-        hat: plan.hat,
-        hatColor: pick(colors, plan.hatColor)[0],
-        glasses: plan.glasses,
-        beard: plan.beard,
-        irisColor: plan.irisColor
-      }, plan.id, actorIndex);
-    });
-  }
-
-  // studio/portrait-light.js
-  var LIGHTS = Object.freeze({
-    flat: Object.freeze({ power: 0, direction: 0, elevation: 0, softness: 1, fill: 1, warmth: 0, exposure: 0, rim: 0, contact: 0, sheen: 0 }),
-    studio: Object.freeze({ power: 0.58, direction: -0.15, elevation: 0.42, softness: 0.78, fill: 0.76, warmth: 0.08, exposure: 0, rim: 0.2, contact: 0.28, sheen: 0.16 }),
-    window: Object.freeze({ power: 0.85, direction: -0.62, elevation: 0.55, softness: 0.48, fill: 0.4, warmth: 0.12, exposure: -0.04, rim: 0.1, contact: 0.54, sheen: 0.18 }),
-    autumn: Object.freeze({ power: 0.72, direction: -0.66, elevation: 0.28, softness: 0.4, fill: 0.25, warmth: 0.72, exposure: -0.08, rim: 0.2, contact: 0.48, sheen: 0.26 }),
-    monitor: Object.freeze({ power: 0.69, direction: 0.2, elevation: -0.68, softness: 0.82, fill: 0.68, warmth: -0.92, exposure: -0.24, rim: 0, contact: 0.16, sheen: 0.05 }),
-    lamp: Object.freeze({ power: 0.64, direction: 0.68, elevation: 0.2, softness: 0.56, fill: 0.32, warmth: 0.78, exposure: -0.16, rim: 0.18, contact: 0.5, sheen: 0.38 }),
-    fluorescent: Object.freeze({ power: 0.48, direction: 0.12, elevation: 0.82, softness: 0.66, fill: 0.48, warmth: -0.52, exposure: 0.04, rim: 0.08, contact: 0.42, sheen: 0.1 }),
-    evening: Object.freeze({ power: 0.62, direction: -0.35, elevation: -0.32, softness: 0.64, fill: 0.22, warmth: 0.42, exposure: -0.36, rim: 0.28, contact: 0.38, sheen: 0.08 }),
-    cinematic: Object.freeze({ power: 0.9, direction: -0.72, elevation: 0.34, softness: 0.28, fill: 0.28, warmth: 0.16, exposure: -0.12, rim: 0.56, contact: 0.7, sheen: 0.44 })
-  });
-  var clamp6 = (value, min, max) => Math.min(max, Math.max(min, value));
+  // studio/render/portrait-light.js
+  var clamp5 = (value, min, max) => Math.min(max, Math.max(min, value));
   function decode(channel) {
     return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
   }
   function encode(channel) {
-    const c = clamp6(channel, 0, 0.985);
+    const c = clamp5(channel, 0, 0.985);
     return c <= 31308e-7 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055;
   }
   function luminance([r, g, b]) {
@@ -2349,13 +1889,6 @@ var ProceduralCharacters = (() => {
     const warmth = light.warmth;
     const temperature = [1 + warmth * 0.18, 1 + warmth * 0.016, 1 - warmth * 0.23];
     return encoded2.map((channel, i) => decode(channel) * exposure * temperature[i]);
-  }
-  function lightAxis(cx, cy, dx, dy, span) {
-    const magnitude = Math.hypot(dx, dy);
-    const radius = span / Math.max(1e-3, Math.min(1, magnitude));
-    const x = magnitude ? dx * radius / magnitude : 0;
-    const y = magnitude ? dy * radius / magnitude : -radius;
-    return [cx + x, cy + y, cx - x, cy - y];
   }
   function palette(hex, light) {
     if (typeof hex !== "string" || !/^#[\da-f]{6}$/i.test(hex)) throw new TypeError("hex must be a six-digit sRGB color");
@@ -2390,6 +1923,15 @@ var ProceduralCharacters = (() => {
     const a = azimuth * Math.PI / 180, b = elevation * Math.PI / 180;
     return [Math.sin(a) * Math.cos(b), -Math.sin(b), Math.cos(a) * Math.cos(b)];
   }
+
+  // studio/render/svg/light-projection.js
+  function lightAxis(cx, cy, dx, dy, span) {
+    const magnitude = Math.hypot(dx, dy);
+    const radius = span / Math.max(1e-3, Math.min(1, magnitude));
+    const x = magnitude ? dx * radius / magnitude : 0;
+    const y = magnitude ? dy * radius / magnitude : -radius;
+    return [cx + x, cy + y, cx - x, cy - y];
+  }
   function projectedStyle(style, view) {
     const { light } = style;
     const { azimuth, elevation, fill } = { ...lightAngles(light), ...view };
@@ -2410,14 +1952,14 @@ var ProceduralCharacters = (() => {
     };
   }
 
-  // studio/human-expression.js
-  var clamp7 = (t) => Math.max(0, Math.min(1, t));
+  // studio/core/animation/human-expression.js
+  var clamp6 = (t) => Math.max(0, Math.min(1, t));
   var bell = (t) => Math.exp(-t * t);
-  var smooth3 = (t) => clamp7(t) ** 2 * (3 - 2 * clamp7(t));
+  var smooth3 = (t) => clamp6(t) ** 2 * (3 - 2 * clamp6(t));
   var closedBlink = 0.987;
   function cheekAction(pose, sign) {
     const smile = Math.max(-1, Math.min(1, (Number(pose.smile) || 0) / 100));
-    const unit4 = (value) => clamp7((Number(value) || 0) / 100);
+    const unit4 = (value) => clamp6((Number(value) || 0) / 100);
     const signedUnit = (value) => Math.max(-1, Math.min(1, (Number(value) || 0) / 100));
     const side = sign < 0 ? "L" : "R";
     const cheek = unit4(pose["cheek" + side] ?? pose.cheek);
@@ -2426,9 +1968,9 @@ var ProceduralCharacters = (() => {
     return {
       cheek,
       corner,
-      drive: clamp7(0.58 * cheek + 0.23 * positiveSmile + 0.36 * Math.max(0, corner)),
-      frown: clamp7(0.24 * frown + 0.14 * Math.max(0, -corner)),
-      cheekLift: clamp7(0.72 * cheek + 0.2 * positiveSmile + 0.3 * Math.max(0, corner) - 0.18 * frown)
+      drive: clamp6(0.58 * cheek + 0.23 * positiveSmile + 0.36 * Math.max(0, corner)),
+      frown: clamp6(0.24 * frown + 0.14 * Math.max(0, -corner)),
+      cheekLift: clamp6(0.72 * cheek + 0.2 * positiveSmile + 0.3 * Math.max(0, corner) - 0.18 * frown)
     };
   }
   function lidSlope(person, sign) {
@@ -2439,25 +1981,602 @@ var ProceduralCharacters = (() => {
   function lidBounds(person, pose, sign, cy, follow, blink, cheekLift) {
     const { lidSkew, eyeSize } = person.anatomy ?? person.identity;
     const slope = lidSlope(person, sign);
-    const cheek = clamp7(Math.max((pose.smile ?? 0) / 100, cheekLift));
+    const cheek = clamp6(Math.max((pose.smile ?? 0) / 100, cheekLift));
     const size3 = (eyeSize ?? person.face.eye.size) * (person.gender === "female" ? 1.09 : 1);
     const opening = Math.min(1.52, Math.max(0.15, 1 + ((pose.lids ?? 0) + lidSkew * sign) / 125)) * size3;
     const squint = cheek * smooth3((1 - opening) / 0.65);
-    const closure2 = clamp7(blink / closedBlink);
+    const closure2 = clamp6(blink / closedBlink);
     return function bounds2(t) {
       const w = Math.max(0, 1 - t * t);
       const seam = cy + 1.6 - t * slope + 1.5 * bell((t + 0.86) / 0.13) - 4.5 * squint * w * (1 + 0.25 * t);
       const aperture2 = opening * w ** (0.32 * squint);
       const innerNotch = 1 - 0.4 * bell((t + 0.81) / 0.14);
-      const upper2 = seam - 12.18 * aperture2 * w ** 0.84 * (1 - 0.26 * t) * innerNotch + follow * w * 0.34;
-      const lower2 = seam + (8.15 - 3 * cheek) * aperture2 * w ** 0.95 * (1 + 0.26 * t) + follow * w * 0.19;
-      const gap = Math.max(0, lower2 - upper2);
-      const closed = upper2 + 0.76 * gap;
+      const upper3 = seam - 12.18 * aperture2 * w ** 0.84 * (1 - 0.26 * t) * innerNotch + follow * w * 0.34;
+      const lower3 = seam + (8.15 - 3 * cheek) * aperture2 * w ** 0.95 * (1 + 0.26 * t) + follow * w * 0.19;
+      const gap = Math.max(0, lower3 - upper3);
+      const closed = upper3 + 0.76 * gap;
       return [closed - 0.76 * gap * (1 - closure2), closed + 0.24 * gap * (1 - closure2)];
     };
   }
 
-  // studio/portrait-input.js
+  // studio/render/light-presets.js
+  var LIGHTS = Object.freeze({
+    flat: Object.freeze({ power: 0, direction: 0, elevation: 0, softness: 1, fill: 1, warmth: 0, exposure: 0, rim: 0, contact: 0, sheen: 0 }),
+    studio: Object.freeze({ power: 0.58, direction: -0.15, elevation: 0.42, softness: 0.78, fill: 0.76, warmth: 0.08, exposure: 0, rim: 0.2, contact: 0.28, sheen: 0.16 }),
+    window: Object.freeze({ power: 0.85, direction: -0.62, elevation: 0.55, softness: 0.48, fill: 0.4, warmth: 0.12, exposure: -0.04, rim: 0.1, contact: 0.54, sheen: 0.18 }),
+    autumn: Object.freeze({ power: 0.72, direction: -0.66, elevation: 0.28, softness: 0.4, fill: 0.25, warmth: 0.72, exposure: -0.08, rim: 0.2, contact: 0.48, sheen: 0.26 }),
+    monitor: Object.freeze({ power: 0.69, direction: 0.2, elevation: -0.68, softness: 0.82, fill: 0.68, warmth: -0.92, exposure: -0.24, rim: 0, contact: 0.16, sheen: 0.05 }),
+    lamp: Object.freeze({ power: 0.64, direction: 0.68, elevation: 0.2, softness: 0.56, fill: 0.32, warmth: 0.78, exposure: -0.16, rim: 0.18, contact: 0.5, sheen: 0.38 }),
+    fluorescent: Object.freeze({ power: 0.48, direction: 0.12, elevation: 0.82, softness: 0.66, fill: 0.48, warmth: -0.52, exposure: 0.04, rim: 0.08, contact: 0.42, sheen: 0.1 }),
+    evening: Object.freeze({ power: 0.62, direction: -0.35, elevation: -0.32, softness: 0.64, fill: 0.22, warmth: 0.42, exposure: -0.36, rim: 0.28, contact: 0.38, sheen: 0.08 }),
+    cinematic: Object.freeze({ power: 0.9, direction: -0.72, elevation: 0.34, softness: 0.28, fill: 0.28, warmth: 0.16, exposure: -0.12, rim: 0.56, contact: 0.7, sheen: 0.44 })
+  });
+
+  // studio/render/style-presets.js
+  var DEFAULTS = Object.freeze({
+    skinDetail: 0,
+    eyeDetail: 0,
+    strands: 0,
+    relief: "paint",
+    outlines: true,
+    outline: 1,
+    eyes: 1,
+    mouth: 1,
+    blush: 1,
+    creases: 0,
+    shadow: 0,
+    saturation: 1,
+    contrast: 1,
+    grain: 0,
+    ink: "#382622",
+    eyeShape: "classic",
+    jaw: 1,
+    nose: 1,
+    eyelid: 0,
+    lips: 0,
+    hairDetail: 0,
+    light: LIGHTS.flat
+  });
+  var styles = {
+    classic: Object.freeze({ ...DEFAULTS }),
+    editorial: Object.freeze({
+      ...DEFAULTS,
+      outline: 1.18,
+      eyes: 0.93,
+      mouth: 0.96,
+      blush: 0.48,
+      creases: 0.28,
+      shadow: 0.48,
+      saturation: 0.84,
+      contrast: 1.14,
+      grain: 0.06,
+      ink: "#29252b",
+      eyeShape: "angular",
+      jaw: 1.12,
+      nose: 0.87,
+      eyelid: 0.45,
+      lips: 0.5,
+      hairDetail: 0.5,
+      light: LIGHTS.studio
+    }),
+    painted: Object.freeze({
+      ...DEFAULTS,
+      outline: 1.12,
+      eyes: 0.96,
+      mouth: 1.02,
+      blush: 0.62,
+      creases: 0.42,
+      shadow: 0.32,
+      saturation: 0.78,
+      contrast: 1.04,
+      grain: 0.18,
+      ink: "#352d2b",
+      eyeShape: "classic",
+      jaw: 0.94,
+      nose: 1.08,
+      eyelid: 0.7,
+      lips: 0.75,
+      hairDetail: 0.85,
+      light: LIGHTS.window
+    })
+  };
+  var PRESETS = Object.freeze({
+    ...styles,
+    natural: Object.freeze({
+      ...styles.painted,
+      outlines: false,
+      relief: "cast",
+      skinDetail: 0.9,
+      eyeDetail: 0.85,
+      strands: 0.9
+    })
+  });
+
+  // studio/render/portrait-styles.js
+  var LIGHT_FIELDS = [
+    ["direction", -1, 1],
+    ["elevation", -1, 1],
+    ["power", 0, 1],
+    ["softness", 0, 1],
+    ["fill", 0, 1],
+    ["rim", 0, 1],
+    ["warmth", -1, 1],
+    ["exposure", -1, 1],
+    ["contact", 0, 1],
+    ["sheen", 0, 1]
+  ];
+  var MATERIAL_FIELDS = [
+    ["skinDetail", 0, 1],
+    ["eyeDetail", 0, 1],
+    ["strands", 0, 1]
+  ];
+  var FIELDS = [
+    ["outline", 0.65, 1.55],
+    ["eyes", 0.85, 1.2],
+    ["mouth", 0.85, 1.2],
+    ["blush", 0, 1.8],
+    ["creases", 0, 1],
+    ["shadow", 0, 1],
+    ["saturation", 0.5, 1.4],
+    ["contrast", 0.75, 1.4],
+    ["grain", 0, 1],
+    ["jaw", 0.85, 1.15],
+    ["nose", 0.8, 1.2],
+    ["eyelid", 0, 1],
+    ["lips", 0, 1],
+    ["hairDetail", 0, 1]
+  ];
+  function validateStyle(input) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new TypeError("Style must be a JSON object");
+    }
+    const expected = Object.keys(DEFAULTS);
+    if (Object.keys(input).length !== expected.length || expected.some((key) => !Object.hasOwn(input, key))) {
+      throw new TypeError("Style must contain every supported field exactly once");
+    }
+    if (!input.light || typeof input.light !== "object" || Array.isArray(input.light) || Object.keys(input.light).length !== LIGHT_FIELDS.length) throw new TypeError("Invalid light settings");
+    const style = { light: {} };
+    for (const [key, min, max] of [...FIELDS, ...MATERIAL_FIELDS, ...LIGHT_FIELDS]) {
+      const lightField = Object.hasOwn(LIGHTS.flat, key);
+      const value = (lightField ? input.light : input)[key];
+      if (typeof value !== "number") {
+        throw new TypeError(`${key} must be a number`);
+      }
+      if (!Number.isFinite(value) || value < min || value > max) {
+        throw new RangeError(`${key} must be a finite number between ${min} and ${max}`);
+      }
+      (lightField ? style.light : style)[key] = value;
+    }
+    if (typeof input.ink !== "string" || !/^#[\da-fA-F]{6}$/.test(input.ink)) {
+      throw new TypeError("ink must be a six-digit hexadecimal color");
+    }
+    if (input.eyeShape !== "classic" && input.eyeShape !== "angular") {
+      throw new TypeError('eyeShape must be "classic" or "angular"');
+    }
+    if (typeof input.outlines !== "boolean") throw new TypeError("outlines must be boolean");
+    if (!["paint", "surface", "cast"].includes(input.relief)) throw new TypeError("Invalid skin relief");
+    style.relief = input.relief;
+    style.outlines = input.outlines;
+    style.ink = input.ink.toLowerCase();
+    style.eyeShape = input.eyeShape;
+    return style;
+  }
+
+  // studio/render/svg/portrait-eye.js
+  var clamp7 = (value, min, max) => Math.min(max, Math.max(min, value));
+  function stops(create, gradient2, values) {
+    gradient2.replaceChildren(...values.map(([offset, color, opacity]) => create("stop", {
+      offset: `${offset}%`,
+      "stop-color": color,
+      "stop-opacity": opacity
+    })));
+  }
+  function addEyeDetail({ eye: eye2, person, id, create, layer: layer2, defs }) {
+    const [clipPath, sclera3] = eye2.paths;
+    const apertureClip = `url(#${clipPath.parentElement.id})`;
+    const detail = layer2(create("g", { "pointer-events": "none", opacity: 0, "clip-path": apertureClip }), "eye-anatomy");
+    const scleraShape = create("path", {
+      d: "",
+      fill: `url(#${id}-sclera-volume)`,
+      "clip-path": apertureClip
+    });
+    const upperContact = create("path", {
+      d: "",
+      fill: "none",
+      stroke: "#77534b",
+      "stroke-width": 3.2,
+      "stroke-linecap": "round",
+      opacity: 0.14,
+      "clip-path": apertureClip
+    });
+    const lowerRimClip = create("clipPath", { id: `${id}-lower-rim` });
+    lowerRimClip.append(create("rect", { x: -50, y: 2, width: 100, height: 80 }));
+    defs.append(lowerRimClip);
+    const lowerWet = create("path", {
+      d: "",
+      fill: "none",
+      stroke: "#f3d8d1",
+      "stroke-width": 1.45,
+      "stroke-linecap": "round",
+      opacity: 0.5,
+      "clip-path": `url(#${id}-lower-rim)`
+    });
+    const tearDuct = create("path", {
+      d: "",
+      fill: "#bd746d",
+      stroke: "#a7645e",
+      "stroke-width": 0.65,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      opacity: 0.48
+    });
+    detail.append(scleraShape, upperContact, lowerWet, tearDuct);
+    sclera3.after(detail);
+    const volume = create("radialGradient", {
+      id: `${id}-sclera-volume`,
+      r: ".62"
+    });
+    defs.append(volume);
+    const iris3 = eye2.iris;
+    const irisBase = iris3.firstElementChild;
+    const pupil3 = irisBase.nextElementSibling;
+    const pupilBias = (randomSource("pupil/" + person.identity.phase)() - 0.5) * 1.4;
+    const irisDetail = layer2(create("g", { "pointer-events": "none" }), "iris-fibers");
+    const rng = randomSource(`iris/${person.identity.phase}/${eye2.sign}`);
+    const fiberD = [[], []];
+    const fiberCount = 22;
+    for (let i = 0; i < fiberCount; i++) {
+      const angle = i / fiberCount * Math.PI * 2 + (rng() - 0.5) * 0.17;
+      const inner = 8.45 + rng() * 0.8;
+      const outer = 11.25 + rng() * 1.1;
+      const bend = (rng() - 0.5) * 0.75;
+      const x1 = Math.cos(angle) * inner;
+      const y1 = Math.sin(angle) * inner;
+      const x2 = Math.cos(angle + bend * 0.035) * outer;
+      const y2 = Math.sin(angle + bend * 0.035) * outer;
+      fiberD[i % 3 === 0 ? 0 : 1].push(
+        `M${x1.toFixed(2)} ${y1.toFixed(2)} Q${((x1 + x2) / 2 + bend).toFixed(2)} ${((y1 + y2) / 2 - bend).toFixed(2)} ${x2.toFixed(2)} ${y2.toFixed(2)}`
+      );
+    }
+    const fibers = fiberD.map((paths, i) => create("path", {
+      d: paths.join(" "),
+      fill: "none",
+      stroke: i ? "#241b19" : "#ead1a0",
+      "stroke-width": i ? 0.78 : 0.92,
+      "stroke-linecap": "round",
+      opacity: i ? 0.4 : 0.54
+    }));
+    const limbalRing = create("circle", {
+      r: 12.35,
+      fill: "none",
+      stroke: "#241a18",
+      "stroke-width": 1.24,
+      opacity: 0.72
+    });
+    irisDetail.append(limbalRing, ...fibers);
+    irisBase.after(irisDetail);
+    let strength = 0, lastOpening, lastBlink;
+    function setStyle(style) {
+      const light = style.light;
+      strength = style.eyeDetail * light.power;
+      lastBlink = void 0;
+      const brightness = clamp7(light.power * 2 ** light.exposure * (0.7 + 0.3 * light.fill), 0, 1);
+      pupil3.setAttribute("r", 8 + strength * (pupilBias + 1.35 - brightness * 3.6));
+      if (!strength) return;
+      volume.setAttribute("fx", 0.5 + light.direction * 0.25);
+      volume.setAttribute("fy", 0.5 - light.elevation * 0.2);
+      stops(create, volume, [
+        [0, "#fffdf9", 0.06],
+        [47, "#fffdf9", 0.015],
+        [80, "#9d7874", 0.23],
+        [100, "#764a46", 0.49]
+      ]);
+      lowerWet.setAttribute("stroke", light.warmth < 0 ? "#eef6ff" : "#ffede0");
+      upperContact.setAttribute("opacity", 0.25 + 0.22 * light.contact);
+      const sign = eye2.sign;
+      const inner = -sign * 30 * person.identity.eyeWidth * style.eyes;
+      tearDuct.setAttribute("d", `M${inner} 2q${sign * 6} -4 ${sign * 7} 1l${-sign * 1} 3Z`);
+    }
+    function draw(_pose, blink = 0) {
+      if (blink !== lastBlink) {
+        const opacity = strength * (1 - clamp7(blink, 0, 1));
+        detail.setAttribute("opacity", opacity);
+        irisDetail.setAttribute("opacity", opacity);
+        lastBlink = blink;
+      }
+      if (!strength) return;
+      const aperture2 = sclera3.getAttribute("d");
+      if (lastOpening === aperture2) return;
+      lastOpening = aperture2;
+      scleraShape.setAttribute("d", aperture2);
+      lowerWet.setAttribute("d", aperture2);
+      upperContact.setAttribute("d", eye2.paths[2].getAttribute("d"));
+    }
+    return { setStyle, draw };
+  }
+  var eyeAnchors = [{ x: 140, y: 310 }, { x: 260, y: 310 }];
+  function eyePaths(person, pose, style, sign, width, follow, blink, cheekLift) {
+    const bounds2 = lidBounds(person, pose, sign, 0, follow, blink, cheekLift);
+    const upper3 = [], lower3 = [];
+    const count = style.eyeShape === "angular" ? 4 : 24;
+    const scale = style.eyes / PRESETS.natural.eyes;
+    for (let i = 0; i <= count; i++) {
+      const t = -Math.cos(i * Math.PI / count);
+      const [a, b] = bounds2(t);
+      const x = (sign * width * t).toFixed(2);
+      upper3.push(x + " " + (a * scale).toFixed(2));
+      lower3.push(x + " " + (b * scale).toFixed(2));
+    }
+    return ["M" + upper3.join("L"), "L" + lower3.reverse().join("L") + "Z"];
+  }
+  function addRigEyes({ svg, person, id, left, right, browL, browR, create, layer: layer2, replace }) {
+    const { spacing, eyeY, eyeSkew, eyeWidth } = person.identity;
+    const blush = create("radialGradient", { id: id + "-blush" });
+    blush.append(
+      create("stop", { offset: 0, "stop-color": "#bd483c" }),
+      create("stop", { offset: 1, "stop-color": "#bd483c", "stop-opacity": 0 })
+    );
+    svg.prepend(blush);
+    return [left, right].map((node, i) => {
+      const sign = i ? 1 : -1;
+      const base = eyeAnchors[i];
+      const dx = sign * spacing;
+      const dy = eyeY + sign * eyeSkew;
+      const anchor = { x: base.x + dx, y: base.y + dy };
+      const side = i ? "right" : "left";
+      const eye2 = replace(node, `eye-${side}`, anchor);
+      const cheek = layer2(create("ellipse", {
+        cx: base.x + sign * 26 * eyeWidth + dx,
+        cy: 369 + dy,
+        rx: 43,
+        ry: 26,
+        fill: "url(#" + blush.id + ")"
+      }), `cheek-${side}`);
+      const lid = layer2(create("g"), `lid-${side}`);
+      lid.setAttribute("transform", `translate(${anchor.x} ${anchor.y})`);
+      eye2.append(cheek, lid);
+      const lidClip = `${id}-lid-${i}`;
+      lid.innerHTML = `<clipPath id="${lidClip}"><path/></clipPath>
+      <path fill="#fff9ee"/><g clip-path="url(#${lidClip})"><g><circle r="13" fill="#50392d"/>
+      <circle r="8" fill="#211e20"/><circle cx="-4" cy="-4" r="3" fill="white"/></g></g>
+      <path fill="none" stroke="#382622" stroke-linecap="round" stroke-width="5"/>`;
+      const brow3 = i ? browR : browL;
+      const wrapper = layer2(create("g"), `brow-${side}`, { x: anchor.x, y: 270 + dy });
+      brow3.before(wrapper);
+      wrapper.append(brow3);
+      const iris3 = layer2(lid.querySelector("g").firstElementChild, `iris-${side}`);
+      if (person.irisColor) iris3.firstElementChild.setAttribute("fill", person.irisColor);
+      const browWidth = `translate(${base.x} 0) scale(${eyeWidth} 1) translate(${-base.x} 0)`;
+      return { anchor, base, dx, dy, sign, browWidth, cheek, wrapper, lid, iris: iris3, paths: lid.querySelectorAll("path") };
+    });
+  }
+  function drawRigEyes(eyes2, person, pose, style, blink) {
+    const { eyeWidth } = person.identity;
+    const { gaze = 0, vertical = 0, cheek = 0, brow: brow3 = 0, asym = 0, worry = 0, smile = 0, open = 0 } = pose;
+    const [tx, ty, tz] = pose.target ?? [];
+    const aimX = pose.target ? clamp7((tx - 200) / ((tz - 110) * 385e-5), -100, 100) : gaze;
+    const aimY = pose.target ? clamp7((ty - 308) / ((tz - 110) * 265e-5), -100, 100) : vertical;
+    for (const eye2 of eyes2) {
+      const { sign, base, dx, dy } = eye2;
+      const sideCheek = pose[sign < 0 ? "cheekL" : "cheekR"] ?? cheek;
+      const liftCheek = Math.max(0, sideCheek) + 0.35 * Math.max(0, pose[sign < 0 ? "cornerL" : "cornerR"] ?? 0);
+      const { cheekLift } = cheekAction(pose, sign);
+      const [upper3, lower3] = eyePaths(person, pose, style, sign, 30 * eyeWidth * style.eyes, aimY * 0.1, blink, cheekLift);
+      const outline = upper3 + " " + lower3;
+      eye2.paths[0].setAttribute("d", outline);
+      eye2.paths[1].setAttribute("d", outline);
+      eye2.paths[2].setAttribute("d", upper3);
+      eye2.iris.setAttribute("transform", `translate(${aimX * 0.14} ${aimY * 0.1 - 1.6}) scale(${style.eyes})`);
+      eye2.cheek.setAttribute("cy", 369 + dy - liftCheek * 0.055 - Math.max(0, smile) * 0.11 + open * 0.025);
+      eye2.cheek.setAttribute("opacity", clamp7((sideCheek * 4e-3 + (style.relief === "paint" ? 0 : 0.12 * style.light.power)) * style.blush, 0, 1));
+      const lift = brow3 * 0.2 + sign * asym * 0.14;
+      const squeeze = Math.max(0, -worry) * 0.075;
+      eye2.wrapper.setAttribute("transform", `translate(${dx - sign * squeeze} ${dy - lift}) rotate(${sign * worry * 0.2} ${base.x} 270) ${eye2.browWidth}`);
+    }
+  }
+
+  // studio/render/svg/rig-updates.js
+  var classic = PRESETS.classic;
+  var clamp8 = (value, min, max) => Math.min(max, Math.max(min, value));
+  function rigUpdates({
+    person,
+    svg,
+    head,
+    headAnchor,
+    hairBack,
+    shirt,
+    neck,
+    eyes: eyes2,
+    creases: { fore, frown, squint, folds },
+    grain,
+    contours: contours2,
+    strokeNodes,
+    moveJaw,
+    applyStyle,
+    fitBeard,
+    drawDetails,
+    shading,
+    materials: materials2,
+    lightGlasses
+  }) {
+    const { jawWidth, noseX, noseY, noseWidth, mouthY, mouthWidth } = person.identity;
+    const movableBack = ["long", "waves", "bob", "ponytail"].includes(person.cut ?? person.hair);
+    let style = classic;
+    let lastPose;
+    let lastBlink, lastPlaying;
+    let lastBreath;
+    function draw(pose, blink = 0, playing = false) {
+      lastPlaying = playing;
+      lastPose = pose;
+      lastBlink = blink;
+      const {
+        tilt = 0,
+        nod = 0,
+        lids = 0,
+        cheek = 0,
+        brow: brow3 = 0,
+        worry = 0,
+        smile = 0,
+        open = 0
+      } = pose;
+      const headTransform = `translate(0 ${nod}) rotate(${tilt * 0.075} ${headAnchor.x} ${headAnchor.y})`;
+      head.setAttribute("transform", headTransform);
+      const swing = movableBack ? pose.hairSwing?.[0] : 0;
+      const lag = swing ? " translate(0 200) skewX(" + -swing * 24 + ") translate(0 -200)" : "";
+      hairBack?.setAttribute("transform", headTransform + lag);
+      const breath = clamp8(pose.breath ?? 0, -3, 3);
+      if (breath !== lastBreath) {
+        if (breath) {
+          shirt.setAttribute("transform", `translate(0 ${breath})`);
+          neck.setAttribute("transform", `translate(0 ${breath * 0.35})`);
+        } else {
+          shirt.removeAttribute("transform");
+          neck.removeAttribute("transform");
+        }
+        lastBreath = breath;
+      }
+      drawRigEyes(eyes2, person, pose, style, blink);
+      const jaw = clamp8(pose.jaw ?? open, 0, 100);
+      moveJaw(style.jaw * jawWidth, jaw);
+      fitBeard?.(style.mouth, pose);
+      drawDetails(pose, style, blink);
+      shading.draw(pose, blink, playing);
+      materials2.draw(pose, blink);
+      const foldShift = (noseY + mouthY) * 0.5 + jaw * 0.045 - smile * 0.04;
+      folds.setAttribute("transform", `translate(${200 + noseX * 0.5} ${foldShift}) scale(${(mouthWidth + noseWidth) * 0.5} 1) translate(-200 0)`);
+      const opacity = (value) => style.creases * clamp8(value / 100, 0, 0.8);
+      fore.setAttribute("opacity", opacity(brow3));
+      frown.setAttribute("opacity", opacity(-worry - Math.min(0, brow3) * 0.6));
+      squint.setAttribute("opacity", opacity(cheek * 0.7 + Math.max(0, -lids) * 0.4 + blink * 24));
+      folds.setAttribute("opacity", opacity(smile * 0.72 + cheek * 0.24));
+    }
+    function setColorFilter() {
+      svg.style.filter = style.saturation === 1 && style.contrast === 1 ? "" : `saturate(${style.saturation}) contrast(${style.contrast})`;
+    }
+    draw.setStyle = (next) => {
+      const changedFilter = style.saturation !== next.saturation || style.contrast !== next.contrast;
+      const filterOnly = changedFilter && Object.keys({ ...style, ...next }).every((key) => key === "saturation" || key === "contrast" || style[key] === next[key]);
+      style = next;
+      if (filterOnly) {
+        setColorFilter();
+        return;
+      }
+      svg.dataset.outlines = style.outlines ? "on" : "off";
+      for (const { node, opacity } of contours2) {
+        if (!style.outlines) node.setAttribute("stroke-opacity", 0);
+        else if (opacity === null) node.removeAttribute("stroke-opacity");
+        else node.setAttribute("stroke-opacity", opacity);
+      }
+      for (const { node, width, ink: ink3 } of strokeNodes) {
+        if (Number.isFinite(width)) node.setAttribute("stroke-width", width * style.outline);
+        node.setAttribute("stroke", !style.outlines || style.ink === classic.ink ? ink3 : style.ink);
+      }
+      applyStyle(style);
+      for (const eye2 of eyes2) {
+        const amount2 = style.eyeDetail * style.light.power;
+        eye2.paths[2].setAttribute("stroke-width", (5 - 1.6 * amount2) * style.outline);
+        eye2.paths[2].setAttribute("stroke-opacity", 1 - 0.25 * amount2);
+      }
+      lightGlasses?.(style.light);
+      shading.setStyle(style);
+      materials2.setStyle(style);
+      grain.setAttribute("opacity", style.grain * 0.26);
+      setColorFilter();
+      if (lastPose) draw(lastPose, lastBlink, lastPlaying);
+    };
+    draw.setStyle(style);
+    draw({});
+    return draw;
+  }
+
+  // studio/core/character/human-anatomy.js
+  var clamp9 = (t) => Math.min(1, Math.max(0, t));
+  function anatomyFor(person) {
+    const identity = person.identity, face = person.face;
+    const rng = randomSource("planes/" + identity.phase);
+    const delicate = person.gender === "female" ? 1 : 0;
+    const square = face.head.id === "head13" ? 1 : face.head.id === "head17" ? -1 : 0;
+    const fat = face.fatness - 0.46;
+    const cranialShape = 2 * rng() - 1;
+    const jawShape = clamp9((0.62 * cranialShape + 0.78 * (2 * rng() - 1) + 1) / 2) * 2 - 1;
+    const cheekShape = clamp9((0.55 * cranialShape + 0.84 * (2 * rng() - 1) + 1) / 2) * 2 - 1;
+    const midfaceShape = clamp9((0.52 * cranialShape + 0.85 * (2 * rng() - 1) + 1) / 2) * 2 - 1;
+    const chinShape = 0.58 * jawShape + 0.42 * cranialShape;
+    const skullWidth = 0.974 + 0.074 * cranialShape + fat * 0.108 - 0.012 * delicate;
+    const chinScale = 0.94 + 0.13 * chinShape;
+    const cheekWidth = 0.011 + 0.024 * (0.5 + 0.5 * cheekShape), templeWidth = 0.014 + 0.018 * (0.5 + 0.5 * cranialShape);
+    const jawAngle = 0.04 * jawShape;
+    const faceLength = (rng() - 0.5) * 21 - 14 * delicate;
+    const noseProjection = 0.93 + 0.085 * midfaceShape - 0.09 * delicate;
+    const midfaceProjection = 3.5 + 2.7 * (0.5 + 0.5 * midfaceShape);
+    const chinProjection = 3 + 4.5 * (0.5 + 0.5 * chinShape);
+    const occiputShape = 0.045 * cranialShape;
+    const bridgeSpan = 14 + 6 * rng();
+    const eyeSpacing = identity.spacing * 0.7 + cranialShape * 3.2;
+    const orbitalDepth = 9 + 4 * rng() - delicate * 1.4;
+    const jawSoftness = 0.041 * square - 0.069 * delicate;
+    const bridgeHeight = 22 + 8 * rng(), cheekHeight = 5 + 4 * rng(), cant = (rng() - 0.5) * 5;
+    const brow3 = rng(), root = rng(), arch = rng(), rimSlope = 0.23 + 0.08 * rng();
+    const wide = face.nose.id === "nose3", noseSize = face.nose.size;
+    const noseWidth = (wide ? 1.17 : 0.96) * (0.42 + 0.65 * noseSize) * identity.noseWidth;
+    const noseLength = (wide ? 0.91 : 1.04) * (0.46 + 0.6 * noseSize);
+    const { eyeY, eyeSkew, eyeWidth, lidSkew, noseX, noseY, mouthWidth, mouthY, jawWidth } = identity;
+    const eyeHalfSpan = 59 + eyeSpacing;
+    const eyeHalfWidth = (27.78 + 0.38 * (Math.abs(eyeHalfSpan) - 59)) * (1 + 0.61 * (eyeWidth - 1));
+    const eyeSlope = 1.8 + 3.8 * Math.sin(identity.phase * 2 * Math.PI);
+    const mouthSpan = 0.55 * (1 + 0.71 * (mouthWidth - 1)) * (1 + 0.042 * cranialShape + 0.023 * jawShape);
+    return Object.freeze({
+      cranialShape,
+      jawShape,
+      cheekShape,
+      midfaceShape,
+      chinShape,
+      skullWidth,
+      chinScale,
+      cheekWidth,
+      templeWidth,
+      jawAngle,
+      faceLength,
+      noseProjection,
+      midfaceProjection,
+      chinProjection,
+      occiputShape,
+      bridgeSpan,
+      orbitalDepth,
+      jawSoftness,
+      bridgeHeight,
+      cheekHeight,
+      cant,
+      brow: brow3,
+      root,
+      arch,
+      rimSlope,
+      delicate,
+      fat,
+      jawWidth,
+      eyeSpacing,
+      eyeHalfSpan,
+      eyeHalfWidth,
+      eyeY,
+      eyeSkew,
+      eyeWidth,
+      eyeSlope,
+      lidSkew,
+      eyeSize: face.eye.size,
+      wide,
+      noseFlip: !!face.nose.flip,
+      noseSize,
+      noseWidth,
+      noseLength,
+      noseX,
+      noseY,
+      mouthSpan,
+      mouthWidth,
+      mouthY
+    });
+  }
+
+  // studio/core/character/portrait-input.js
   function portraitInput(person) {
     const anatomy = person.anatomy ?? anatomyFor(person);
     const a = person.appearance;
@@ -2465,6 +2584,20 @@ var ProceduralCharacters = (() => {
     const base = ["crop", "buzz", "bob", "ponytail"].includes(a.cut);
     return { ...person, ...a, anatomy, hair: base ? a.cut : "crop", cut: base ? void 0 : a.cut };
   }
+  function spectacleFit(person) {
+    const style = person.glasses?.id ?? person.glasses;
+    const square = style === "square", round = style === "round";
+    const scale = person.anatomy?.eyeHalfWidth / 27.78 || person.identity?.eyeWidth || 1;
+    const span = person.anatomy?.eyeHalfSpan ?? 59;
+    return {
+      rx: Math.min(span - 7, (square ? 44 : 42) * scale),
+      ry: (square ? 28 : round ? 39 : 31) * scale,
+      stroke: square ? 5.8 : 4,
+      ink: square ? "#272329" : round ? "#57402d" : "#49323e"
+    };
+  }
+
+  // studio/render/svg/portrait-input.js
   function svgInput(person, reference) {
     const input = portraitInput(person), a = input.anatomy;
     const eyeWidth = a.eyeHalfWidth / (30 * reference.eyes);
@@ -2486,60 +2619,47 @@ var ProceduralCharacters = (() => {
     };
     return { ...input, identity };
   }
-  function spectacleFit(person) {
-    const style = person.glasses?.id ?? person.glasses;
-    const square = style === "square", round2 = style === "round";
-    const scale = person.anatomy?.eyeHalfWidth / 27.78 || person.identity?.eyeWidth || 1;
-    const span = person.anatomy?.eyeHalfSpan ?? 59;
+
+  // studio/render/svg/shadow-projection.js
+  function faceLightRamp(x, y, softness, colors3) {
+    const range = 94 + softness * 80;
+    const length = Math.hypot(x, y);
+    const scale = range / Math.max(length, 1e-3) * (0.35 / Math.max(0.02, Math.min(length, 0.35)));
+    const dx = x * scale, dy = length ? -y * scale : -range * 18;
+    const bias = 0.08 * (1 - softness);
+    const axis = { x1: 200 + dx, y1: 316 + dy, x2: 200 - dx, y2: 316 - dy };
+    const stops2 = [
+      [0, colors3.lit],
+      [0.29 + bias, colors3.lit],
+      [0.53, colors3.mid],
+      [0.86 - bias, colors3.shade],
+      [1, colors3.bounce]
+    ];
+    return { axis, stops: stops2, length };
+  }
+  function noseShadow({ nose, noseX, noseY, stretch, noseStyle, x, y, length, softness, shadowGain }) {
+    const { size: size3, id: noseType } = nose;
+    const depth = (0.42 + 0.65 * size3) * stretch;
+    const tipHeight = (noseType === "nose3" ? 0.91 : 1.04) * (0.46 + 0.6 * size3) * (1 + (noseStyle - 1) * 0.65);
+    const cx = 200 + noseX, cy = 370 + noseY + tipHeight * 19;
+    const angle = Math.atan2(y, -x) * 180 / Math.PI;
+    const reach = 6 + Math.min(1.3, length) * depth * (62 - 20 * softness);
     return {
-      rx: Math.min(span - 7, (square ? 44 : 42) * scale),
-      ry: (square ? 28 : round2 ? 39 : 31) * scale,
-      stroke: square ? 5.8 : 4,
-      ink: square ? "#272329" : round2 ? "#57402d" : "#49323e"
+      cx,
+      cy,
+      angle,
+      reach,
+      width: 9 + depth * 7,
+      softnessScale: 1 + softness * 0.45,
+      opacity: shadowGain * Math.min(1, length * 2) * (1.3 - softness * 0.7)
     };
   }
 
-  // studio/portrait-details.js
-  var clamp8 = (value, min, max) => Math.min(max, Math.max(min, value));
-  var nextMouthClip = 0;
-  function colorMix(color, target2, amount2) {
-    const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(color ?? "");
-    const source = hex ? hex[1].length === 3 ? [...hex[1]].map((value) => parseInt(value + value, 16)) : [0, 2, 4].map((index) => parseInt(hex[1].slice(index, index + 2), 16)) : [190, 145, 128];
-    const mix4 = clamp8(amount2, 0, 1);
-    return `#${source.map((value, index) => Math.round(value * (1 - mix4) + target2[index] * mix4).toString(16).padStart(2, "0")).join("")}`;
-  }
-  function lipPalette(person) {
-    const phase = Number.isFinite(person.identity?.phase) ? person.identity.phase : 0.5;
-    const hue = Math.sin(phase * Math.PI * 2);
-    const warmth = Math.cos(phase * Math.PI * 2);
-    const base = [112 + hue * 9, 48 + warmth * 5, 58 + hue * 6];
-    const light = [171 + hue * 7, 94 + warmth * 8, 99 + hue * 5];
-    return {
-      upper: colorMix(person.skin, base, 0.54),
-      lower: colorMix(person.skin, base.map((value, index) => value + [22, 16, 16][index]), 0.48),
-      light: colorMix(person.skin, light, 0.46),
-      shade: colorMix(person.skin, [77 + hue * 5, 37 + warmth * 3, 43 + hue * 4], 0.56),
-      seam: colorMix(person.skin, [62, 33, 37], 0.66),
-      tooth: colorMix(person.skin, [253, 244, 224], 0.82),
-      toothShade: colorMix(person.skin, [182, 152, 137], 0.47)
-    };
-  }
-  function lipArc(half, left, middle, right, rounding, bow = 0) {
-    const outer = 200 - half;
-    const inner = half * 0.42;
-    const shoulder = half * (0.35 - rounding * 0.29);
-    return {
-      start: `M${outer} ${left}`,
-      forward: `C${outer + shoulder} ${left + (middle - left) * 0.54} ${200 - inner} ${middle + bow} 200 ${middle}
-      C${200 + inner} ${middle + bow} ${200 + half - shoulder} ${right + (middle - right) * 0.54} ${200 + half} ${right}`,
-      reverse: `C${200 + half - shoulder} ${right + (middle - right) * 0.54} ${200 + inner} ${middle + bow} 200 ${middle}
-      C${200 - inner} ${middle + bow} ${outer + shoulder} ${left + (middle - left) * 0.54} ${outer} ${left}`
-    };
-  }
-  var between2 = (top, bottom) => `${top.start} ${top.forward} ${bottom.reverse} Z`;
+  // studio/render/mouth-landmarks.js
+  var clamp10 = (value, min, max) => Math.min(max, Math.max(min, value));
   function mouthLandmarks({
     open = 0,
-    round: round2 = 0,
+    round = 0,
     jaw = open,
     seal = 0,
     bite = 0,
@@ -2549,14 +2669,14 @@ var ProceduralCharacters = (() => {
     cornerL = 0,
     cornerR = 0
   }, style) {
-    const closure2 = clamp8(seal / 100, 0, 1);
+    const closure2 = clamp10(seal / 100, 0, 1);
     const contact = 1 - closure2;
-    const rounding = clamp8(round2 / 100, 0, 1);
-    const biteAmount = clamp8(bite / 100, 0, 1);
-    const tongueAmount = clamp8(tonguePose / 100, 0, 1);
-    const gape = clamp8(open / 100, 0, 1);
-    const jawUnit = clamp8(jaw / 100, 0, 1);
-    const half = clamp8(35 + smile * 0.067 + spread * 0.12 - round2 * 0.205, 11, 57) * (style.mouth ?? 1);
+    const rounding = clamp10(round / 100, 0, 1);
+    const biteAmount = clamp10(bite / 100, 0, 1);
+    const tongueAmount = clamp10(tonguePose / 100, 0, 1);
+    const gape = clamp10(open / 100, 0, 1);
+    const jawUnit = clamp10(jaw / 100, 0, 1);
+    const half = clamp10(35 + smile * 0.067 + spread * 0.12 - round * 0.205, 11, 57) * (style.mouth ?? 1);
     const center = 436 + jawUnit * 4;
     const left = 436 + jawUnit * 3 - smile * 0.155 - cornerL * 0.11;
     const right = 436 + jawUnit * 3 - smile * 0.155 - cornerR * 0.11;
@@ -2566,163 +2686,16 @@ var ProceduralCharacters = (() => {
     const lowerMid = upperMid + gap;
     return { closure: closure2, rounding, biteAmount, tongueAmount, half, left, right, gap, upperMid, lowerMid };
   }
-  function addMouth(lips, person, create, layer2) {
-    const path = (name, fill, attrs = {}) => layer2(create("path", { fill, ...attrs }), name);
-    const clipId = `portrait-mouth-${++nextMouthClip}`;
-    const colors3 = lipPalette(person);
-    const phase = Number.isFinite(person.identity?.phase) ? person.identity.phase : 0.5;
-    const trait = Math.sin(phase * Math.PI * 2);
-    const defs = create("defs");
-    const gradient2 = (id, stops2, x2 = "0%", y2 = "100%") => {
-      const node = create("linearGradient", { id, x1: "0%", y1: "0%", x2, y2 });
-      for (const [offset, color, opacity = 1] of stops2) {
-        node.append(create("stop", { offset, "stop-color": color, "stop-opacity": opacity }));
-      }
-      defs.append(node);
-      return `url(#${id})`;
-    };
-    const upperFill = gradient2(`${clipId}-upper`, [["0%", colors3.light, 0.72], ["44%", colors3.upper], ["100%", colors3.shade]]);
-    const lowerFill = gradient2(`${clipId}-lower`, [["0%", colors3.shade, 0.9], ["43%", colors3.lower], ["100%", colors3.light, 0.88]]);
-    const toothFill = gradient2(`${clipId}-teeth`, [["0%", colors3.toothShade, 0.58], ["19%", colors3.tooth], ["50%", "#fff8e9"], ["81%", colors3.tooth], ["100%", colors3.toothShade, 0.58]], "100%", "0%");
-    const clip = create("clipPath", { id: clipId });
-    const opening = create("path");
-    clip.append(opening);
-    const highlightClip = create("clipPath", { id: `${clipId}-highlight` });
-    const lowerLipBounds = create("path");
-    highlightClip.append(lowerLipBounds);
-    const clipped = { "clip-path": `url(#${clipId})` };
-    const upperLip = path("upper-lip", upperFill);
-    const lowerLip = path("lower-lip", lowerFill);
-    const cavity = path("mouth-interior", "#43282d");
-    const teeth2 = path("upper-teeth", toothFill, clipped);
-    const tongue = path("tongue", "#c47376", clipped);
-    const shine = path("lower-lip-volume", "none", {
-      "stroke-linecap": "round",
-      "stroke-width": 2.4,
-      "clip-path": `url(#${clipId}-highlight)`
-    });
-    const seam = path("lip-seam", "none", { "stroke-linecap": "round" });
-    const corners = [-1, 1].map((sign, index) => path(`mouth-corner-${index ? "right" : "left"}`, "none", {
-      "stroke-linecap": "round",
-      "stroke-linejoin": "round"
-    }));
-    lips.replaceChildren(defs, clip, highlightClip, upperLip, lowerLip, cavity, tongue, teeth2, shine, seam, ...corners);
-    return (pose, style) => {
-      const { tension = 0, teeth: toothPose = 75 } = pose;
-      const lipAmount = clamp8(style.lips ?? 0, 0, 1);
-      const gape = clamp8((pose.open ?? 0) / 100, 0, 1);
-      const { closure: closure2, rounding, biteAmount, tongueAmount, half, left, right, gap, upperMid, lowerMid } = mouthLandmarks(pose, style);
-      const cornerLift = trait * 0.62;
-      const leftY = left + cornerLift;
-      const rightY = right - cornerLift * 0.7;
-      const cupidBow = 0.9 + Math.cos(phase * Math.PI * 2) * 0.75;
-      const upper2 = lipArc(half, leftY, upperMid, rightY, rounding, cupidBow);
-      const lower2 = lipArc(half, leftY, lowerMid, rightY, rounding);
-      const thickness = (1 - clamp8(tension / 100, 0, 1) * 0.55) * (1 - closure2 * 0.42);
-      const fullness = 1 + trait * 0.055;
-      const upperOuter = lipArc(half, leftY, upperMid - (4.4 + fullness * 0.65) * thickness, rightY, rounding, -2.7 * thickness);
-      const lowerDepth = (6.4 + rounding * 1.8 - biteAmount * 1.8) * thickness * fullness;
-      const lowerOuter = lipArc(half, leftY, lowerMid + lowerDepth, rightY, rounding, lowerDepth * 0.08);
-      upperLip.setAttribute("d", between2(upperOuter, upper2));
-      const lowerLipPath = between2(lower2, lowerOuter);
-      lowerLip.setAttribute("d", lowerLipPath);
-      lowerLipBounds.setAttribute("d", lowerLipPath);
-      upperLip.setAttribute("opacity", lipAmount * 0.82);
-      lowerLip.setAttribute("opacity", lipAmount * 0.77);
-      const hasGap = gap > 0.15;
-      const interior = hasGap ? between2(upper2, lower2) : "";
-      opening.setAttribute("d", interior);
-      cavity.setAttribute("d", interior);
-      cavity.setAttribute("opacity", Number(hasGap));
-      seam.setAttribute("d", `${upper2.start} ${upper2.forward}`);
-      seam.setAttribute("stroke", colors3.seam);
-      seam.setAttribute("stroke-width", (1.45 + closure2 * 0.48 + lipAmount * 0.38) * (style.outline ?? 1));
-      seam.setAttribute("opacity", (1 - clamp8(gap / 8, 0, 1)) * (0.68 + lipAmount * 0.18));
-      const toothHalf = Math.min(half * (0.74 - rounding * 0.23), 33);
-      const toothTop = Math.max(upperMid + 1.8, 421 + (1 - gape) * 8);
-      const toothEdge = Math.min(lowerMid - 1.4, upperMid + gap * (0.3 + biteAmount * 0.34 - tongueAmount * 0.08));
-      const toothHeight = Math.max(0, toothEdge - toothTop);
-      const toothInset = Math.min(2.4, toothHeight * 0.42);
-      teeth2.setAttribute("d", toothHeight > 0.7 ? `M${200 - toothHalf + 1.8} ${toothTop}
-      Q200 ${toothTop - 0.8} ${200 + toothHalf - 1.8} ${toothTop}
-      C${200 + toothHalf} ${toothTop + toothHeight * 0.3} ${200 + toothHalf - toothInset} ${toothEdge - toothInset} ${200 + toothHalf - toothInset} ${toothEdge}
-      Q200 ${toothEdge + 0.65} ${200 - toothHalf + toothInset} ${toothEdge}
-      C${200 - toothHalf + toothInset} ${toothEdge - toothInset} ${200 - toothHalf} ${toothTop + toothHeight * 0.3} ${200 - toothHalf + 1.8} ${toothTop} Z` : "");
-      teeth2.setAttribute("opacity", hasGap ? clamp8(toothPose / 100, 0, 1) * clamp8(gap / 8, 0, 1) * (1 - rounding * 0.94) * (1 - tongueAmount * 0.38) : 0);
-      const tongueHalf = half * (0.37 + tongueAmount * 0.11);
-      const tongueTip = lowerMid - gap * (0.27 + tongueAmount * 0.45);
-      tongue.setAttribute("d", `M${200 - tongueHalf} ${lowerMid + 1}
-      Q${200 - tongueHalf * 0.66} ${tongueTip} 200 ${tongueTip}
-      Q${200 + tongueHalf * 0.69} ${tongueTip} ${200 + tongueHalf} ${lowerMid + 1} Z`);
-      tongue.setAttribute("opacity", hasGap ? tongueAmount * clamp8(gap / 6, 0, 1) * 0.84 : 0);
-      const highlightArc = lipArc(
-        half * 0.34,
-        lowerMid + lowerDepth * 0.41,
-        lowerMid + lowerDepth * 0.58,
-        lowerMid + lowerDepth * 0.41,
-        0
-      );
-      shine.setAttribute("d", `${highlightArc.start} ${highlightArc.forward}`);
-      shine.setAttribute("stroke", colors3.light);
-      shine.setAttribute("stroke-width", 1.55 + fullness * 0.42);
-      shine.setAttribute("opacity", lipAmount * thickness * 0.32);
-      for (let index = 0; index < corners.length; index++) {
-        const sign = index ? 1 : -1;
-        const node = corners[index];
-        const x = 200 + sign * half;
-        const y = index ? rightY : leftY;
-        const turn = (pose.smile ?? 0) * sign + (index ? pose.cornerR ?? 0 : pose.cornerL ?? 0);
-        const rise = clamp8(turn * -0.018, -1.5, 1.5) + (index ? -cornerLift * 0.12 : cornerLift * 0.12);
-        node.setAttribute("d", `M${x - sign * 2.2} ${y + rise * 0.28} Q${x} ${y + rise + 1.1} ${x + sign * 3.2} ${y + rise + 0.5}`);
-        node.setAttribute("stroke", colors3.seam);
-        node.setAttribute("stroke-width", 1.15 * (style.outline ?? 1));
-        node.setAttribute("opacity", lipAmount * (0.4 + closure2 * 0.22) * (1 - clamp8(gap / 22, 0, 0.75)));
-      }
-    };
-  }
-  function addDetails({ eyes: eyes2, lips, person, create, layer: layer2 }) {
-    const eyelids = eyes2.map(({ lid, paths }, i) => {
-      const side = i ? "right" : "left";
-      const shade = layer2(create("path", {
-        transform: "translate(0 8) scale(.9 1)",
-        opacity: 0
-      }), `lower-eye-shade-${side}`);
-      const fold = layer2(create("path", {
-        transform: "translate(0 -9) scale(.79 .86)",
-        fill: "none",
-        "stroke-width": 3.6,
-        "stroke-linecap": "round",
-        opacity: 0
-      }), `eyelid-fold-${side}`);
-      paths[1].before(shade);
-      lid.append(fold);
-      return { shade, fold, contour: paths[1], upper: paths[2] };
-    });
-    const mouth2 = addMouth(lips, person, create, layer2);
-    return (pose, style, blink = 0) => {
-      const { lids = 0 } = pose;
-      const lidAmount = style.eyelid ?? 0;
-      const ink3 = style.ink ?? "#382622";
-      for (const { shade, fold, contour, upper: upper2 } of eyelids) {
-        const visible = lidAmount * (1 - blink);
-        shade.setAttribute("opacity", visible * (0.15 + Math.max(0, -lids) * 16e-4));
-        fold.setAttribute("opacity", visible * 0.55);
-        if (visible <= 0) continue;
-        shade.setAttribute("fill", ink3);
-        shade.setAttribute("d", contour.getAttribute("d"));
-        fold.setAttribute("stroke", ink3);
-        fold.setAttribute("d", upper2.getAttribute("d"));
-      }
-      mouth2(pose, style);
-    };
-  }
 
-  // studio/portrait-height.js
-  var clamp9 = (value, min, max) => Math.min(max, Math.max(min, value));
+  // studio/render/svg/portrait-height.js
+  var clamp11 = (value, min, max) => Math.min(max, Math.max(min, value));
   var finite = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
-  function buildHeight({ person, style, eyes: eyes2, nose, mouth: mouth2, size: size3 }, pose = {}) {
+  function buildHeight({ person, style, eyes: eyes2, nose, mouth: mouth3, size: size3, output }, pose = {}) {
     if (!Number.isInteger(size3) || size3 < 1) throw new RangeError("size must be a positive integer");
-    const field = new Float32Array(size3 * size3);
+    const field = output ?? new Float32Array(size3 * size3);
+    if (!(field instanceof Float32Array) || field.length !== size3 * size3) {
+      throw new RangeError("height field output must be a Float32Array with size squared elements");
+    }
     const pitch = 480 / size3;
     const xs = new Float32Array(size3);
     const ys = new Float32Array(size3);
@@ -2735,21 +2708,21 @@ var ProceduralCharacters = (() => {
     const identity = person?.identity ?? {};
     const anatomy = person?.anatomy ?? {};
     const face = person?.face ?? {};
-    const fatness = clamp9(finite(face.fatness, 0.48), 0.2, 0.76);
-    const jawWidth = clamp9(finite(identity.jawWidth, 1), 0.93, 1.07) * finite(style?.jaw, 1);
-    const noseSize = clamp9(finite(face.nose?.size, 0.9), 0.72, 1.08);
+    const fatness = clamp11(finite(face.fatness, 0.48), 0.2, 0.76);
+    const jawWidth = clamp11(finite(identity.jawWidth, 1), 0.93, 1.07) * finite(style?.jaw, 1);
+    const noseSize = clamp11(finite(face.nose?.size, 0.9), 0.72, 1.08);
     const noseWide = face.nose?.id === "nose3";
-    const noseWidth = (anatomy.noseWidth ?? (noseWide ? 1.17 : 0.96) * (0.42 + 0.65 * noseSize) * clamp9(finite(identity.noseWidth, 1), 0.85, 1.16)) * finite(style?.nose, 1);
+    const noseWidth = (anatomy.noseWidth ?? (noseWide ? 1.17 : 0.96) * (0.42 + 0.65 * noseSize) * clamp11(finite(identity.noseWidth, 1), 0.85, 1.16)) * finite(style?.nose, 1);
     const noseLength = (anatomy.noseLength ?? (noseWide ? 0.91 : 1.04) * (0.46 + 0.6 * noseSize)) * (1 + (finite(style?.nose, 1) - 1) * 0.65);
-    const mouthWidth = clamp9(finite(identity.mouthWidth, 1), 0.65, 1.95) * finite(style?.mouth, 1);
-    const jaw = clamp9(finite(pose.jaw, finite(pose.open)), 0, 100);
-    const smile = clamp9(finite(pose.smile), -100, 100);
-    const brow2 = clamp9(finite(pose.brow), -100, 100);
-    const blink = clamp9(finite(pose.blink), 0, 1);
-    const asym = clamp9(finite(pose.asym), -100, 100) / 100;
-    const mouthX = finite(mouth2?.x, 200);
-    const mouthY = finite(mouth2?.y, 436) + jaw * 0.04;
-    const offset = finite(mouth2?.y, 436) - 436;
+    const mouthWidth = clamp11(finite(identity.mouthWidth, 1), 0.65, 1.95) * finite(style?.mouth, 1);
+    const jaw = clamp11(finite(pose.jaw, finite(pose.open)), 0, 100);
+    const smile = clamp11(finite(pose.smile), -100, 100);
+    const brow3 = clamp11(finite(pose.brow), -100, 100);
+    const blink = clamp11(finite(pose.blink), 0, 1);
+    const asym = clamp11(finite(pose.asym), -100, 100) / 100;
+    const mouthX = finite(mouth3?.x, 200);
+    const mouthY = finite(mouth3?.y, 436) + jaw * 0.04;
+    const offset = finite(mouth3?.y, 436) - 436;
     const { half, left, right, upperMid, lowerMid, gap } = mouthLandmarks(pose, style ?? {});
     function gaussian(cx, cy, rx, ry, amplitude) {
       if (!amplitude || rx <= 0 || ry <= 0) return;
@@ -2793,21 +2766,21 @@ var ProceduralCharacters = (() => {
       const sign = index ? 1 : -1;
       const x = finite(eye2.x, 200);
       const y = finite(eye2.y, 310);
-      const eyeScale = clamp9(finite(face.eye?.size, 0.92) * finite(identity.eyeWidth, 1), 0.72, 1.18) * finite(style?.eyes, 1);
+      const eyeScale = clamp11(finite(face.eye?.size, 0.92) * finite(identity.eyeWidth, 1), 0.72, 1.18) * finite(style?.eyes, 1);
       const sideVariation = sign * asym;
-      const browY = y - 40 - brow2 * 0.2 - sideVariation * 14;
+      const browY = y - 40 - brow3 * 0.2 - sideVariation * 14;
       const depth = finite(anatomy.orbitalDepth, 10);
       gaussian(x, y - 6, 48 * eyeScale, 30, -depth);
       gaussian(x - sign * 11, y - 15, 33 * eyeScale, 17, -depth * 0.42);
       gaussian(x, y + 9 - blink * 10, 31 * eyeScale, 12, 4 + blink * 3);
       gaussian(x, y + 20, 38 * eyeScale, 12, 2.4);
-      gaussian(x, browY, 54 * eyeScale, 22, 8 + finite(anatomy.brow, 0.5) * 5 + brow2 * 0.02);
+      gaussian(x, browY, 54 * eyeScale, 22, 8 + finite(anatomy.brow, 0.5) * 5 + brow3 * 0.02);
       const cheekShape = finite(anatomy.cheekShape);
       const cheekX = x + sign * (18 + 5 * cheekShape);
       const action = cheekAction(pose, sign);
       const cheekY = y + 58 - smile * 0.12 - action.cheekLift * 5 + jaw * 0.05 - sideVariation * 2;
       const cheekWidth = (49 + fatness * 16 + 4 * cheekShape) * (1 + Math.max(0, smile) * 14e-4);
-      const cheekLift = clamp9(smile * (0.065 + sideVariation * 0.012), -5, 7);
+      const cheekLift = clamp11(smile * (0.065 + sideVariation * 0.012), -5, 7);
       gaussian(cheekX, cheekY, cheekWidth, 44 + 12 * fatness, 12 + cheekLift + 4 * fatness + 4.8 * action.drive - 2.2 * action.frown);
       gaussian(cheekX + sign * 6, cheekY - 15, cheekWidth * 0.86, 24, finite(anatomy.cheekHeight, 7));
       const cornerY = (index ? right : left) + offset;
@@ -2845,10 +2818,10 @@ var ProceduralCharacters = (() => {
     return field;
   }
 
-  // studio/portrait-radiance.js
-  var clamp10 = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
+  // studio/render/svg/portrait-radiance.js
+  var clamp12 = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value));
   function smoothstep2(edge0, edge1, value) {
-    const t = clamp10((value - edge0) / (edge1 - edge0));
+    const t = clamp12((value - edge0) / (edge1 - edge0));
     return t * t * (3 - 2 * t);
   }
   var encoded = Uint8Array.from({ length: 4096 }, (_, i) => Math.round(encode(i / 4095) * 255));
@@ -2928,15 +2901,15 @@ var ProceduralCharacters = (() => {
     const lx = lx0 / lightLength, ly = ly0 / lightLength, lz = rayDepth / lightLength;
     const base = linearSkin(hex.map((c) => c / 255), light);
     const ceiling = 0.985 / Math.max(...base, 1e-8);
-    const power = clamp10(light.power);
-    const shadowScale = 1 - 0.38 * clamp10(light.softness);
-    const fill = clamp10(light.fill);
-    const rim = clamp10(light.rim);
-    const contact = clamp10(light.contact);
-    const sheen = clamp10(light.sheen);
-    const softness = clamp10(light.softness);
-    const skinMaterial = clamp10(material);
-    const identityPhase = clamp10(phase);
+    const power = clamp12(light.power);
+    const shadowScale = 1 - 0.38 * clamp12(light.softness);
+    const fill = clamp12(light.fill);
+    const rim = clamp12(light.rim);
+    const contact = clamp12(light.contact);
+    const sheen = clamp12(light.sheen);
+    const softness = clamp12(light.softness);
+    const skinMaterial = clamp12(material);
+    const identityPhase = clamp12(phase);
     const rowStride = size3;
     const halfScale = 1 / Math.sqrt(2 + 2 * lz);
     const reach = 68 / pitch;
@@ -3005,7 +2978,7 @@ var ProceduralCharacters = (() => {
           green += warmth * 0.12 + cool * 0.06 + skinMaterial * forehead * 3e-3;
           blue2 += cool * 0.95 - warmth * 0.46;
           localSheen = skinMaterial * (noseWarmth * 0.13 + forehead * 0.065);
-          const scatterT = clamp10((diffuse2 - 0.015) / 0.765);
+          const scatterT = clamp12((diffuse2 - 0.015) / 0.765);
           const terminator = 4 * scatterT * (1 - scatterT);
           scatter = skinMaterial * terminator * 0.055 * (1 - diffuse2) * direct * visibility;
         }
@@ -3015,18 +2988,18 @@ var ProceduralCharacters = (() => {
         const skinLobe = spec8 * spec4;
         const spec = (sheen * 0.14 * spec16 * spec8 + localSheen * skinLobe) * diffuse2;
         const edge = rim * 0.24 * (1 - nz) * (1 - nz);
-        factor = clamp10(factor + power * (spec * visibility + edge), 0, ceiling);
-        pixels[p] = encoded[Math.round(clamp10(base[0] * (factor + scatter) * red, 0, 0.985) * lutScale)];
-        pixels[p + 1] = encoded[Math.round(clamp10(base[1] * (factor + scatter * 0.24) * green, 0, 0.985) * lutScale)];
-        pixels[p + 2] = encoded[Math.round(clamp10(base[2] * factor * blue2, 0, 0.985) * lutScale)];
+        factor = clamp12(factor + power * (spec * visibility + edge), 0, ceiling);
+        pixels[p] = encoded[Math.round(clamp12(base[0] * (factor + scatter) * red, 0, 0.985) * lutScale)];
+        pixels[p + 1] = encoded[Math.round(clamp12(base[1] * (factor + scatter * 0.24) * green, 0, 0.985) * lutScale)];
+        pixels[p + 2] = encoded[Math.round(clamp12(base[2] * factor * blue2, 0, 0.985) * lutScale)];
         pixels[p + 3] = 255;
       }
     }
     return pixels;
   }
 
-  // studio/portrait-relief.js
-  var size2 = 128;
+  // studio/render/svg/portrait-relief.js
+  var size = 128;
   var step = (value, units) => Math.round((value ?? 0) / units) * units;
   var bounds = { x: -40, y: 60, width: 480, height: 480, "pointer-events": "none" };
   function snapshotRelief(svg, copy) {
@@ -3038,8 +3011,8 @@ var ProceduralCharacters = (() => {
     frozen.setAttribute("href", live.firstElementChild.toDataURL("image/png"));
     copy.querySelector(selector).replaceWith(frozen);
   }
-  function addRelief({ person, eyes: eyes2, nose, mouth: mouth2, lamp, create, layer: layer2 }) {
-    const anatomy = { person, eyes: eyes2.map((eye2) => eye2.anchor), nose, mouth: mouth2, size: size2 };
+  function addRelief({ person, eyes: eyes2, nose, mouth: mouth3, lamp, create, layer: layer2 }) {
+    const anatomy = { person, eyes: eyes2.map((eye2) => eye2.anchor), nose, mouth: mouth3, size };
     const image = layer2(create("image", bounds), "skin-relief");
     const live = layer2(create("foreignObject", bounds), "skin-relief");
     let context, style, geometry, illumination, height, shape, last;
@@ -3053,7 +3026,7 @@ var ProceduralCharacters = (() => {
       }
       if (!context) {
         const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = size2;
+        canvas.width = canvas.height = size;
         canvas.style.cssText = "width:100%;height:100%;display:block";
         context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
         live.append(canvas);
@@ -3091,17 +3064,18 @@ var ProceduralCharacters = (() => {
       };
       const tilt = step((pose.tilt ?? 0) * 0.075, 1);
       const key = Object.values(sample).join();
-      const frame2 = key + "/" + tilt;
-      let tile = frames.get(frame2);
+      const frame3 = key + "/" + tilt;
+      let tile = frames.get(frame3);
       if (!tile) {
         if (shape !== key) {
-          height = buildHeight({ ...anatomy, style }, sample);
+          height ??= new Float32Array(size * size);
+          buildHeight({ ...anatomy, style, output: height }, sample);
           shape = key;
         }
-        tile = context.createImageData(size2, size2);
+        tile = context.createImageData(size, size);
         shadeHeight({
           height,
-          size: size2,
+          size,
           skin: person.skin,
           light: style.light,
           nose,
@@ -3112,7 +3086,7 @@ var ProceduralCharacters = (() => {
           phase: person.identity.phase
         }, tile.data);
         if (frames.size >= 12) frames.delete(frames.keys().next().value);
-        frames.set(frame2, tile);
+        frames.set(frame3, tile);
       }
       const node = playing ? live : image;
       if (tile === last && node.parentNode) return;
@@ -3127,9 +3101,9 @@ var ProceduralCharacters = (() => {
     return { setStyle, draw };
   }
 
-  // studio/portrait-shading.js
-  var clamp11 = (value, min, max) => Math.min(max, Math.max(min, value));
-  function addShading({ shadow, nose, eyes: eyes2, mouth: mouth2, hair: hair2, head, person, id, defs, create, layer: layer2 }) {
+  // studio/render/svg/portrait-shading.js
+  var clamp13 = (value, min, max) => Math.min(max, Math.max(min, value));
+  function addShading({ shadow, nose, eyes: eyes2, mouth: mouth3, hair: hair3, head, person, id, defs, create, layer: layer2 }) {
     const { noseX, noseY, noseWidth, mouthY, mouthWidth } = person.identity;
     const set = (node, attrs) => {
       for (const [key2, value] of Object.entries(attrs)) node.setAttribute(key2, value);
@@ -3183,16 +3157,16 @@ var ProceduralCharacters = (() => {
     const near = nose.querySelector('[data-layer="bridge-glint"]');
     const highlight = nose.querySelector('[data-layer="tip-glint"]');
     const original = tip.getAttribute("fill");
-    const hat2 = head.querySelector('[data-layer="headwear"]');
+    const hat3 = head.querySelector('[data-layer="headwear"]');
     const brimDepth = { cap: 78, fedora: 64, bucket: 55, flatcap: 49, beret: 25, beanie: 17 }[person.hat] ?? 0;
-    const brim = hat2 && gradient2("brim-falloff", [[0, 1], [0.35, 0.86], [0.7, 0.35], [1, 0]]);
-    const crown = hat2?.querySelector("linearGradient");
+    const brim = hat3 && gradient2("brim-falloff", [[0, 1], [0.35, 0.86], [0.7, 0.35], [1, 0]]);
+    const crown = hat3?.querySelector("linearGradient");
     const fringe = layer2(create("g"), "fringe-shadow");
-    const outline = create("g", { transform: hair2.getAttribute("transform") ?? "" });
-    for (const path of hair2.querySelectorAll("path")) {
+    const outline = create("g", { transform: hair3.getAttribute("transform") ?? "" });
+    for (const path of hair3.querySelectorAll("path")) {
       if (path.closest("defs,clipPath,mask") || path.getAttribute("fill") === "none") continue;
       const group = path.parentNode;
-      const transform = group === hair2 ? "" : group.getAttribute("transform") ?? "";
+      const transform = group === hair3 ? "" : group.getAttribute("transform") ?? "";
       outline.append(create("path", { d: path.getAttribute("d"), transform }));
     }
     fringe.append(outline);
@@ -3208,7 +3182,7 @@ var ProceduralCharacters = (() => {
     for (const stop of tint2.children) stop.setAttribute("stop-color", "#b34236");
     flush.setAttribute("fill", url(tint2));
     fringe.before(flush);
-    const relief = addRelief({ person, eyes: eyes2, mouth: mouth2, nose: { x: 200 + noseX, y: 370 + noseY }, lamp, create, layer: layer2 });
+    const relief = addRelief({ person, eyes: eyes2, mouth: mouth3, nose: { x: 200 + noseX, y: 370 + noseY }, lamp, create, layer: layer2 });
     const paintedNose = [...nose.querySelectorAll('path:not([data-layer="nostrils"])')];
     let sculpted = false;
     let light, lastTilt, lastDrop, lastBrow;
@@ -3225,19 +3199,8 @@ var ProceduralCharacters = (() => {
       opacity(shadow, sculpted ? 0 : style.shadow * 0.32 * (1 - power));
       opacity(lamp, sculpted ? 0 : Math.min(1, power * 5));
       const colors3 = palette(person.skin, light);
-      const range = 94 + softness * 80;
-      const length = Math.hypot(x, y);
-      const scale = range / Math.max(length, 1e-3) * (0.35 / Math.max(0.02, Math.min(length, 0.35)));
-      const dx = x * scale, dy = length ? -y * scale : -range * 18;
-      const bias = 0.08 * (1 - softness);
-      set(key, { x1: 200 + dx, y1: 316 + dy, x2: 200 - dx, y2: 316 - dy });
-      const stops2 = [
-        [0, colors3.lit],
-        [0.29 + bias, colors3.lit],
-        [0.53, colors3.mid],
-        [0.86 - bias, colors3.shade],
-        [1, colors3.bounce]
-      ];
+      const { axis, stops: stops2, length } = faceLightRamp(x, y, softness, colors3);
+      set(key, axis);
       stops2.forEach(([offset, color], i) => set(key.children[i], { offset, "stop-color": color }));
       const warm = warmth >= 0 ? "#fff0cd" : "#cbeaff";
       for (const stop of gleam.children) stop.setAttribute("stop-color", warm);
@@ -3250,7 +3213,7 @@ var ProceduralCharacters = (() => {
         opacity(socket, shadowGain * (0.47 - 0.13 * sign * x));
         opacity(cheek, glow * (0.42 + 0.3 * sign * x));
         set(cheek, { rx: 40 + softness * 28 });
-        const away = clamp11(0.5 - sign * x * 0.5, 0.08, 1);
+        const away = clamp13(0.5 - sign * x * 0.5, 0.08, 1);
         opacity(cheekPlane, shadowGain * away * 0.23);
         opacity(temple, shadowGain * away * 0.15);
         set(cheekPlane, { cx: anchor.x + sign * (22 + person.face.fatness * 14) + x * 5, cy: anchor.y + 64 + style.mouth * 2, rx: 32 + person.face.fatness * 15 + softness * 8, ry: 27 + softness * 8 });
@@ -3262,16 +3225,11 @@ var ProceduralCharacters = (() => {
       set(edge, { cx: 200 + 18 * x, cy: 306 - 10 * y, rx: 143 + person.face.fatness * 30, ry: 216 });
       opacity(edge, sculpted ? power * (0.29 - 0.14 * fill) : 0);
       opacity(flush, sculpted ? power * style.blush * 0.16 : 0);
-      const { size: size3, id: noseType } = person.face.nose;
-      const depth = (0.42 + 0.65 * size3) * stretch;
-      const tipHeight = (noseType === "nose3" ? 0.91 : 1.04) * (0.46 + 0.6 * size3) * (1 + (style.nose - 1) * 0.65);
-      const cx = 200 + noseX, cy = 370 + noseY + tipHeight * 19;
-      const angle = Math.atan2(y, -x) * 180 / Math.PI;
-      const reach = 6 + Math.min(1.3, length) * depth * (62 - 20 * softness);
-      for (const { node, scale: scale2 } of castShapes) {
-        const width = (9 + depth * 7) * scale2 * (1 + softness * 0.45);
-        set(node, { transform: `translate(${cx} ${cy}) rotate(${angle}) scale(${reach} ${width})` });
-        opacity(node, shadowGain * Math.min(1, length * 2) * (1.3 - softness * 0.7));
+      const cast2 = noseShadow({ nose: person.face.nose, noseX, noseY, stretch, noseStyle: style.nose, x, y, length, softness, shadowGain });
+      for (const { node, scale } of castShapes) {
+        const width = cast2.width * scale * cast2.softnessScale;
+        set(node, { transform: `translate(${cast2.cx} ${cast2.cy}) rotate(${cast2.angle}) scale(${cast2.reach} ${width})` });
+        opacity(node, cast2.opacity);
       }
       opacity(lipShadow, shadowGain * 0.65);
       set(lipShadow, { rx: 34 * mouthWidth * style.mouth, cx: 200 - x * 4 });
@@ -3279,8 +3237,8 @@ var ProceduralCharacters = (() => {
       opacity(chin, glow * 0.29);
       const overhead = Math.max(0, y);
       set(fringe, { fill: "#331f29", transform: `translate(${-x * 12} ${overhead * 17})` });
-      opacity(outline, hat2 ? 0.45 : 1);
-      opacity(fringe, shadowGain * (hat2 ? 0.38 + 0.74 * overhead : 0.13 + 0.33 * overhead));
+      opacity(outline, hat3 ? 0.45 : 1);
+      opacity(fringe, shadowGain * (hat3 ? 0.38 + 0.74 * overhead : 0.13 + 0.33 * overhead));
       if (brim) {
         const fall = 14 + brimDepth * overhead + softness * 23;
         set(brim, { x1: 200, y1: 215, x2: 200 - x * fall * 0.2, y2: 215 + fall });
@@ -3297,22 +3255,22 @@ var ProceduralCharacters = (() => {
     function draw(pose, blink, playing) {
       if (!light?.power) return;
       if (sculpted) return relief.draw(pose, blink, playing);
-      const { tilt = 0, open = 0, jaw = open, smile = 0, brow: brow2 = 0, round: round2 = 0 } = pose;
+      const { tilt = 0, open = 0, jaw = open, smile = 0, brow: brow3 = 0, round = 0 } = pose;
       if (lastTilt !== tilt) {
         key.setAttribute("gradientTransform", `rotate(${-tilt * 0.075} 200 316)`);
         lastTilt = tilt;
       }
-      const gap = open * 0.01 * (16 + 0.34 * open + 0.09 * jaw + 0.12 * Math.max(0, round2));
-      const drop = Math.round((gap * (0.7 - 16e-4 * round2) + jaw * 0.04) * 2) / 2;
+      const gap = open * 0.01 * (16 + 0.34 * open + 0.09 * jaw + 0.12 * Math.max(0, round));
+      const drop = Math.round((gap * (0.7 - 16e-4 * round) + jaw * 0.04) * 2) / 2;
       if (lastDrop !== drop) {
         lipShadow.setAttribute("cy", 449 + mouthY + drop);
         chin.setAttribute("cy", 474 + jaw * 0.22);
         lastDrop = drop;
       }
-      const lift = Math.round(brow2 * 0.15) + ":" + Math.round(smile * 0.12);
+      const lift = Math.round(brow3 * 0.15) + ":" + Math.round(smile * 0.12);
       if (lastBrow !== lift) {
         for (const { socket, cheek, cheekPlane, anchor } of orbits) {
-          socket.setAttribute("cy", anchor.y - 12 - Math.round(brow2 * 0.15));
+          socket.setAttribute("cy", anchor.y - 12 - Math.round(brow3 * 0.15));
           cheek.setAttribute("cy", anchor.y + 46 - Math.round(smile * 0.12));
           cheekPlane.setAttribute("cy", anchor.y + 64 - Math.round(smile * 0.08) + jaw * 0.06);
         }
@@ -3322,7 +3280,36 @@ var ProceduralCharacters = (() => {
     return { setStyle, draw };
   }
 
-  // studio/portrait-accessories.js
+  // studio/render/svg/beard-paths.js
+  function beardPaths(styleWidth, pose, { mouthY, mouthWidth, root }) {
+    const lip = mouthLandmarks(pose, { mouth: styleWidth });
+    const half = lip.half * mouthWidth + 12;
+    const leftY = lip.left + mouthY;
+    const rightY = lip.right + mouthY;
+    const upper3 = lip.upperMid + mouthY;
+    const lower3 = lip.lowerMid + mouthY;
+    const edgeY = lower3 + 10;
+    const gap = [
+      `M${200 - half} ${leftY - 9}`,
+      `Q${200 - half * 0.72} ${upper3 - 10} 200 ${upper3 - 10}`,
+      `Q${200 + half * 0.72} ${upper3 - 10} ${200 + half} ${rightY - 9}`,
+      `C${200 + half + 5} ${rightY + 5} ${200 + half * 0.76} ${edgeY + 6} ${200 + half * 0.52} ${edgeY + 5}`,
+      `Q200 ${edgeY - 3} ${200 - half * 0.52} ${edgeY + 5}`,
+      `C${200 - half * 0.76} ${edgeY + 6} ${200 - half - 5} ${leftY + 5} ${200 - half} ${leftY - 9}Z`
+    ].join(" ");
+    if (root === null) return { gap, moustache: null };
+    const span = Math.max(32, half - 10);
+    const center = Math.max(root + 4, upper3 - 12);
+    const crown = Math.max(root, center - 11);
+    const moustache = [-1, 1].map((side) => {
+      const x = (t) => 200 + side * span * t;
+      const tip = (side < 0 ? leftY : rightY) - 4;
+      return "M" + x(0.035) + " " + (center - 1) + " Q" + x(0.12) + " " + crown + " " + x(0.36) + " " + crown + " Q" + x(0.72) + " " + crown + " " + x(1) + " " + tip + " Q" + x(0.78) + " " + (tip + 3) + " " + x(0.6) + " " + center + " Q" + x(0.31) + " " + (center - 2) + " " + x(0.045) + " " + (center + 4) + "Z";
+    }).join(" ");
+    return { gap, moustache };
+  }
+
+  // studio/render/svg/portrait-accessories.js
   function facialHair({ eyes: eyes2, surface: surface2, person, id, create, layer: layer2, defs }) {
     const fibers = [];
     const random = randomSource("hair/" + person.identity.phase);
@@ -3376,16 +3363,16 @@ var ProceduralCharacters = (() => {
       }
     };
   }
-  function addGlasses({ hair: hair2, surface: surface2, person, create, layer: layer2, anchors, eyeWidth }) {
+  function addGlasses({ hair: hair3, surface: surface2, person, create, layer: layer2, anchors, eyeWidth }) {
     if (!person.glasses) return;
-    const frame2 = layer2(create("g"), "glasses");
-    frame2.setAttribute("data-shape", person.glasses);
+    const frame3 = layer2(create("g"), "glasses");
+    frame3.setAttribute("data-shape", person.glasses);
     const square = person.glasses === "square";
     const { rx: radius, ry, stroke, ink: ink3 } = spectacleFit(person);
     const lines = { stroke: ink3, "stroke-width": stroke, fill: "none", "stroke-linecap": "round" };
     const [left, right] = anchors;
     const bridgeY = (left.y + right.y) / 2 - 15;
-    frame2.append(create("path", {
+    frame3.append(create("path", {
       ...lines,
       d: `M${left.x + radius - 1} ${left.y - 3} Q${(left.x + right.x) / 2} ${bridgeY} ${right.x - radius + 1} ${right.y - 3}
       M${left.x - radius} ${left.y - 6} L${left.x - radius - 31} ${left.y - 12}
@@ -3393,8 +3380,8 @@ var ProceduralCharacters = (() => {
     }));
     for (const { x, y } of anchors) {
       const lens = { ...lines, fill: "#c2e2eb", "fill-opacity": 0.11 };
-      frame2.append(square ? create("rect", { ...lens, x: x - radius, y: y + 2 - ry, width: radius * 2, height: ry * 2, rx: 14 }) : create("ellipse", { ...lens, cx: x, cy: y + 2, rx: radius, ry }));
-      frame2.append(create("path", {
+      frame3.append(square ? create("rect", { ...lens, x: x - radius, y: y + 2 - ry, width: radius * 2, height: ry * 2, rx: 14 }) : create("ellipse", { ...lens, cx: x, cy: y + 2, rx: radius, ry }));
+      frame3.append(create("path", {
         d: `M${x - 30 * eyeWidth} ${y - 10} l10 -9 M${x - 27 * eyeWidth} ${y - 5} l15 -13`,
         fill: "none",
         stroke: "#fff8ef",
@@ -3402,7 +3389,7 @@ var ProceduralCharacters = (() => {
         opacity: 0.65
       }));
     }
-    const contact = frame2.cloneNode(true);
+    const contact = frame3.cloneNode(true);
     layer2(contact, "glasses-shadow");
     for (const glint of contact.querySelectorAll("path[opacity]")) glint.remove();
     contact.setAttribute("transform", "translate(0 1.35)");
@@ -3414,7 +3401,7 @@ var ProceduralCharacters = (() => {
       if (line.getAttribute("fill") !== "none") line.setAttribute("fill", "#493c37");
     }
     surface2.append(contact);
-    hair2.before(frame2);
+    hair3.before(frame3);
     return (light) => {
       const lift = light.power * light.contact * (1 - light.fill * 0.5);
       contact.setAttribute("opacity", 0.06 + lift * 0.45);
@@ -3447,170 +3434,16 @@ var ProceduralCharacters = (() => {
     }
     body.append(create("path", { d: strokes.join(""), stroke: "#271e21", "stroke-width": 2.5, opacity: 0.44 }));
     surface2.append(beard);
+    const root = moustache ? 391 + person.identity.noseY + 19 * (person.anatomy?.noseLength - 1 || 0) : null;
+    const fit = { mouthY, mouthWidth, root };
     return (styleWidth, pose = {}) => {
-      const lip = mouthLandmarks(pose, { mouth: styleWidth });
-      const half = lip.half * mouthWidth + 12;
-      const leftY = lip.left + mouthY;
-      const rightY = lip.right + mouthY;
-      const upper2 = lip.upperMid + mouthY;
-      const lower2 = lip.lowerMid + mouthY;
-      const edgeY = lower2 + 10;
-      mouthGap.setAttribute("d", [
-        `M${200 - half} ${leftY - 9}`,
-        `Q${200 - half * 0.72} ${upper2 - 10} 200 ${upper2 - 10}`,
-        `Q${200 + half * 0.72} ${upper2 - 10} ${200 + half} ${rightY - 9}`,
-        `C${200 + half + 5} ${rightY + 5} ${200 + half * 0.76} ${edgeY + 6} ${200 + half * 0.52} ${edgeY + 5}`,
-        `Q200 ${edgeY - 3} ${200 - half * 0.52} ${edgeY + 5}`,
-        `C${200 - half * 0.76} ${edgeY + 6} ${200 - half - 5} ${leftY + 5} ${200 - half} ${leftY - 9}Z`
-      ].join(" "));
-      if (moustache) {
-        const root = 391 + person.identity.noseY + 19 * (person.anatomy?.noseLength - 1 || 0);
-        const span = Math.max(32, half - 10);
-        const center = Math.max(root + 4, upper2 - 12);
-        moustache.setAttribute("d", [-1, 1].map((side) => {
-          const x = (t) => 200 + side * span * t;
-          const tip = (side < 0 ? leftY : rightY) - 4;
-          const crown = Math.max(root, center - 11);
-          return "M" + x(0.035) + " " + (center - 1) + " Q" + x(0.12) + " " + crown + " " + x(0.36) + " " + crown + " Q" + x(0.72) + " " + crown + " " + x(1) + " " + tip + " Q" + x(0.78) + " " + (tip + 3) + " " + x(0.6) + " " + center + " Q" + x(0.31) + " " + (center - 2) + " " + x(0.045) + " " + (center + 4) + "Z";
-        }).join(" "));
-      }
+      const paths = beardPaths(styleWidth, pose, fit);
+      mouthGap.setAttribute("d", paths.gap);
+      moustache?.setAttribute("d", paths.moustache);
     };
   }
 
-  // studio/portrait-eye.js
-  var clamp12 = (value, min, max) => Math.min(max, Math.max(min, value));
-  function stops(create, gradient2, values) {
-    gradient2.replaceChildren(...values.map(([offset, color, opacity]) => create("stop", {
-      offset: `${offset}%`,
-      "stop-color": color,
-      "stop-opacity": opacity
-    })));
-  }
-  function addEyeDetail({ eye: eye2, person, id, create, layer: layer2, defs }) {
-    const [clipPath, sclera2] = eye2.paths;
-    const apertureClip = `url(#${clipPath.parentElement.id})`;
-    const detail = layer2(create("g", { "pointer-events": "none", opacity: 0, "clip-path": apertureClip }), "eye-anatomy");
-    const scleraShape = create("path", {
-      d: "",
-      fill: `url(#${id}-sclera-volume)`,
-      "clip-path": apertureClip
-    });
-    const upperContact = create("path", {
-      d: "",
-      fill: "none",
-      stroke: "#77534b",
-      "stroke-width": 3.2,
-      "stroke-linecap": "round",
-      opacity: 0.14,
-      "clip-path": apertureClip
-    });
-    const lowerRimClip = create("clipPath", { id: `${id}-lower-rim` });
-    lowerRimClip.append(create("rect", { x: -50, y: 2, width: 100, height: 80 }));
-    defs.append(lowerRimClip);
-    const lowerWet = create("path", {
-      d: "",
-      fill: "none",
-      stroke: "#f3d8d1",
-      "stroke-width": 1.45,
-      "stroke-linecap": "round",
-      opacity: 0.5,
-      "clip-path": `url(#${id}-lower-rim)`
-    });
-    const tearDuct = create("path", {
-      d: "",
-      fill: "#bd746d",
-      stroke: "#a7645e",
-      "stroke-width": 0.65,
-      "stroke-linecap": "round",
-      "stroke-linejoin": "round",
-      opacity: 0.48
-    });
-    detail.append(scleraShape, upperContact, lowerWet, tearDuct);
-    sclera2.after(detail);
-    const volume = create("radialGradient", {
-      id: `${id}-sclera-volume`,
-      r: ".62"
-    });
-    defs.append(volume);
-    const iris2 = eye2.iris;
-    const irisBase = iris2.firstElementChild;
-    const pupil2 = irisBase.nextElementSibling;
-    const pupilBias = (randomSource("pupil/" + person.identity.phase)() - 0.5) * 1.4;
-    const irisDetail = layer2(create("g", { "pointer-events": "none" }), "iris-fibers");
-    const rng = randomSource(`iris/${person.identity.phase}/${eye2.sign}`);
-    const fiberD = [[], []];
-    const fiberCount = 22;
-    for (let i = 0; i < fiberCount; i++) {
-      const angle = i / fiberCount * Math.PI * 2 + (rng() - 0.5) * 0.17;
-      const inner = 8.45 + rng() * 0.8;
-      const outer = 11.25 + rng() * 1.1;
-      const bend = (rng() - 0.5) * 0.75;
-      const x1 = Math.cos(angle) * inner;
-      const y1 = Math.sin(angle) * inner;
-      const x2 = Math.cos(angle + bend * 0.035) * outer;
-      const y2 = Math.sin(angle + bend * 0.035) * outer;
-      fiberD[i % 3 === 0 ? 0 : 1].push(
-        `M${x1.toFixed(2)} ${y1.toFixed(2)} Q${((x1 + x2) / 2 + bend).toFixed(2)} ${((y1 + y2) / 2 - bend).toFixed(2)} ${x2.toFixed(2)} ${y2.toFixed(2)}`
-      );
-    }
-    const fibers = fiberD.map((paths, i) => create("path", {
-      d: paths.join(" "),
-      fill: "none",
-      stroke: i ? "#241b19" : "#ead1a0",
-      "stroke-width": i ? 0.78 : 0.92,
-      "stroke-linecap": "round",
-      opacity: i ? 0.4 : 0.54
-    }));
-    const limbalRing = create("circle", {
-      r: 12.35,
-      fill: "none",
-      stroke: "#241a18",
-      "stroke-width": 1.24,
-      opacity: 0.72
-    });
-    irisDetail.append(limbalRing, ...fibers);
-    irisBase.after(irisDetail);
-    let strength = 0, lastOpening, lastBlink;
-    function setStyle(style) {
-      const light = style.light;
-      strength = style.eyeDetail * light.power;
-      lastBlink = void 0;
-      const brightness = clamp12(light.power * 2 ** light.exposure * (0.7 + 0.3 * light.fill), 0, 1);
-      pupil2.setAttribute("r", 8 + strength * (pupilBias + 1.35 - brightness * 3.6));
-      if (!strength) return;
-      volume.setAttribute("fx", 0.5 + light.direction * 0.25);
-      volume.setAttribute("fy", 0.5 - light.elevation * 0.2);
-      stops(create, volume, [
-        [0, "#fffdf9", 0.06],
-        [47, "#fffdf9", 0.015],
-        [80, "#9d7874", 0.23],
-        [100, "#764a46", 0.49]
-      ]);
-      lowerWet.setAttribute("stroke", light.warmth < 0 ? "#eef6ff" : "#ffede0");
-      upperContact.setAttribute("opacity", 0.25 + 0.22 * light.contact);
-      const sign = eye2.sign;
-      const inner = -sign * 30 * person.identity.eyeWidth * style.eyes;
-      tearDuct.setAttribute("d", `M${inner} 2q${sign * 6} -4 ${sign * 7} 1l${-sign * 1} 3Z`);
-    }
-    function draw(_pose, blink = 0) {
-      if (blink !== lastBlink) {
-        const opacity = strength * (1 - clamp12(blink, 0, 1));
-        detail.setAttribute("opacity", opacity);
-        irisDetail.setAttribute("opacity", opacity);
-        lastBlink = blink;
-      }
-      if (!strength) return;
-      const aperture2 = sclera2.getAttribute("d");
-      if (lastOpening === aperture2) return;
-      lastOpening = aperture2;
-      scleraShape.setAttribute("d", aperture2);
-      lowerWet.setAttribute("d", aperture2);
-      upperContact.setAttribute("d", eye2.paths[2].getAttribute("d"));
-    }
-    return { setStyle, draw };
-  }
-
-  // studio/portrait-strands.js
+  // studio/render/svg/portrait-strands.js
   function silhouette(root, create, defs, id, person, isBack) {
     if (!root) return null;
     const base = root.querySelector("path");
@@ -3743,11 +3576,11 @@ var ProceduralCharacters = (() => {
     }
     return paths;
   }
-  function addStrands({ hair: hair2, hairBack, person, id, create, layer: layer2, defs }) {
+  function addStrands({ hair: hair3, hairBack, person, id, create, layer: layer2, defs }) {
     const random = randomSource("strands/" + person.identity.phase);
     const kind = person.cut || person.hair;
     const overlays = [];
-    for (const [root, back] of [[hair2, false], [hairBack, true]]) {
+    for (const [root, back] of [[hair3, false], [hairBack, true]]) {
       if (!root) continue;
       const name = back ? "back" : "front";
       const clipId = silhouette(root, create, defs, id + "-strands-" + name, person, back);
@@ -3766,7 +3599,7 @@ var ProceduralCharacters = (() => {
       root.append(group);
       overlays.push({ group, ramp, stops: stops2, back, mirror: root.getAttribute("transform")?.includes("scale(-1") ? -1 : 1 });
     }
-    const highlights = hair2.querySelector('[data-layer="hair-highlights"],[data-layer="hair-detail"]');
+    const highlights = hair3.querySelector('[data-layer="hair-highlights"],[data-layer="hair-detail"]');
     return ({ light, strands, hairDetail }) => {
       const strength = strands * light.power;
       for (const { group, ramp, stops: stops2, back, mirror } of overlays) {
@@ -3787,9 +3620,8 @@ var ProceduralCharacters = (() => {
     };
   }
 
-  // studio/portrait-materials.js
+  // studio/render/svg/paint-definitions.js
   var paintRef = (id) => `url(#${id})`;
-  var named = (group, name) => group.querySelector(`[data-layer="${name}"]`);
   function gradient(create, defs, id, type, offsets, attrs = {}) {
     const node = create(type, { id, ...attrs });
     const stops2 = offsets.map((offset) => create("stop", { offset: offset + "%" }));
@@ -3828,12 +3660,15 @@ var ProceduralCharacters = (() => {
       }
     };
   }
-  function eyeMaterial({ eye: eye2, person, id, create, layer: layer2, defs }) {
-    const [lidClip, sclera2, lidLine] = eye2.paths;
-    const iris2 = eye2.iris.firstElementChild;
+
+  // studio/render/svg/portrait-materials.js
+  var named = (group, name) => group.querySelector(`[data-layer="${name}"]`);
+  function eyeMaterial({ eye: eye2, id, create, layer: layer2, defs }) {
+    const [lidClip, sclera3, lidLine] = eye2.paths;
+    const iris3 = eye2.iris.firstElementChild;
     const oldGlint = eye2.iris.lastElementChild;
-    const irisColor = iris2.getAttribute("fill") ?? "#50392d";
-    const scleraColor = sclera2.getAttribute("fill") ?? "#fff9ee";
+    const irisColor = iris3.getAttribute("fill") ?? "#50392d";
+    const scleraColor = sclera3.getAttribute("fill") ?? "#fff9ee";
     const white = gradient(create, defs, id + "-white", "linearGradient", [0, 43, 74, 100]);
     const color = gradient(create, defs, id + "-iris", "radialGradient", [0, 48, 73, 100]);
     const lidShade = gradient(create, defs, id + "-lid-contact", "linearGradient", [0, 32, 63, 100], {
@@ -3842,8 +3677,8 @@ var ProceduralCharacters = (() => {
       x2: 0,
       y2: 1
     });
-    const applyWhite = withPaint([sclera2], white.fill);
-    const applyColor = withPaint([iris2], color.fill);
+    const applyWhite = withPaint([sclera3], white.fill);
+    const applyColor = withPaint([iris3], color.fill);
     const clip = paintRef(lidClip.parentElement.id);
     const contact = layer2(create("path", { fill: lidShade.fill, opacity: 0, "pointer-events": "none" }), "sclera-contact");
     const reflections = layer2(create("g", { "clip-path": clip, opacity: 0, "pointer-events": "none" }), "corneal-reflection");
@@ -3856,7 +3691,7 @@ var ProceduralCharacters = (() => {
     lidLine.before(contact, reflections);
     let lighting;
     return {
-      setLight(light) {
+      setLight(light, skin) {
         lighting = light;
         const power = light.power;
         const enabled = power > 0;
@@ -3868,7 +3703,6 @@ var ProceduralCharacters = (() => {
           reflections.setAttribute("opacity", 0);
           return;
         }
-        const skin = palette(person.skin, light);
         const scleraTone = palette(scleraColor, light);
         const irisTone = palette(irisColor, light);
         white.axis(...lightAxis(50, 50, light.direction, -light.elevation, 48));
@@ -3881,15 +3715,15 @@ var ProceduralCharacters = (() => {
       draw(pose, blink) {
         if (!lighting?.power) return;
         const { power, direction, elevation, contact: depth, sheen, fill } = lighting;
-        contact.setAttribute("d", sclera2.getAttribute("d"));
+        contact.setAttribute("d", sclera3.getAttribute("d"));
         contact.setAttribute("opacity", power * depth * (1 - fill * 0.46) * (1 - blink * 0.45));
         glint.setAttribute("transform", `translate(${direction * 4.8 + (pose.gaze ?? 0) * 0.045} ${-3 - elevation * 3.3 + (pose.vertical ?? 0) * 0.026})`);
         reflections.setAttribute("opacity", power * (0.45 + sheen * 0.55) * (1 - blink));
       }
     };
   }
-  function hairMaterial({ hair: hair2, person, id, create, layer: layer2, defs }) {
-    const base = (person.cut ? hair2.firstElementChild : hair2).querySelector("path");
+  function hairMaterial({ hair: hair3, person, id, create, layer: layer2, defs }) {
+    const base = (person.cut ? hair3.firstElementChild : hair3).querySelector("path");
     const color = gradient(create, defs, id + "-hair-volume", "linearGradient", [0, 49, 100]);
     const shine = gradient(create, defs, id + "-hair-sheen", "linearGradient", [0, 22, 38, 51, 61, 71, 100]);
     const overlay = layer2(create("g", { opacity: 0, "pointer-events": "none" }), "hair-light");
@@ -3984,7 +3818,7 @@ var ProceduralCharacters = (() => {
     const oldOpacity = [oldChin, oldNeckLight, oldShoulder].map((node) => [node, node.getAttribute("opacity")]);
     let lighting;
     return {
-      setLight(light) {
+      setLight(light, skin) {
         lighting = light;
         const { power, direction, elevation, fill, softness, sheen, contact } = light;
         if (panelPaint) panelPaint(power > 0);
@@ -3994,7 +3828,6 @@ var ProceduralCharacters = (() => {
         neckVolume.shape.setAttribute("opacity", power);
         for (const shoulder of shoulders) shoulder.shape.setAttribute("opacity", power);
         if (!power) return;
-        const skin = palette(person.skin, light);
         neckLight.axis(50 + direction * 41, 27 - elevation * 17, 50 - direction * 41, 82);
         neckLight.set([[skin.lit], [skin.mid], [skin.shade], [skin.bounce]]);
         neckVolume.tone.ellipse(200 + direction * 31, 525 - elevation * 10, -direction * 12, 72, 81);
@@ -4031,9 +3864,9 @@ var ProceduralCharacters = (() => {
       }
     };
   }
-  function addMaterials({ eyes: eyes2, hair: hair2, hairBack, surface: surface2, silhouette: silhouette2, neck, shirt, person, id, create, layer: layer2, defs }) {
-    const eyeSurfaces = eyes2.map((eye2, index) => eyeMaterial({ eye: eye2, person, id: `${id}-eye-${index}`, create, layer: layer2, defs }));
-    const hairSurface = hairMaterial({ hair: hair2, person, id, create, layer: layer2, defs });
+  function addMaterials({ eyes: eyes2, hair: hair3, hairBack, surface: surface2, silhouette: silhouette2, neck, shirt, person, id, create, layer: layer2, defs }) {
+    const eyeSurfaces = eyes2.map((eye2, index) => eyeMaterial({ eye: eye2, id: `${id}-eye-${index}`, create, layer: layer2, defs }));
+    const hairSurface = hairMaterial({ hair: hair3, person, id, create, layer: layer2, defs });
     const bust = bustMaterial({ neck, shirt, silhouette: silhouette2, person, id, create, layer: layer2, defs });
     let details, strands, fibers;
     return {
@@ -4043,12 +3876,13 @@ var ProceduralCharacters = (() => {
           details = eyes2.map((eye2, i) => addEyeDetail({ eye: eye2, person, id: id + "-detail-" + i, create, layer: layer2, defs }));
         }
         if (style.strands && !strands) {
-          strands = addStrands({ hair: hair2, hairBack, person, id, create, layer: layer2, defs });
+          strands = addStrands({ hair: hair3, hairBack, person, id, create, layer: layer2, defs });
           fibers = facialHair({ eyes: eyes2, surface: surface2, person, id, create, layer: layer2, defs });
         }
-        for (const eye2 of eyeSurfaces) eye2.setLight(light);
+        const skin = light.power ? palette(person.skin, light) : null;
+        for (const eye2 of eyeSurfaces) eye2.setLight(light, skin);
         hairSurface(light);
-        bust.setLight(light);
+        bust.setLight(light, skin);
         if (details) for (const detail of details) detail.setStyle(style);
         strands?.(style);
         fibers?.(style);
@@ -4061,12 +3895,22 @@ var ProceduralCharacters = (() => {
     };
   }
 
-  // studio/portrait-hats.js
+  // studio/core/character/headwear.js
+  var hats = {
+    beanie: "Czapka z dzianiny",
+    cap: "Bejsbolówka",
+    beret: "Beret",
+    bucket: "Kapelusz rybacki",
+    flatcap: "Kaszkiet",
+    fedora: "Fedora"
+  };
+
+  // studio/render/svg/portrait-hats.js
   var ink = "#382622";
   var nextHat = 0;
   var designs = {
-    beanie({ fabric: fabric2, panel, stitch }) {
-      fabric2("M61 207 C53 169 66 124 90 96 C117 65 154 52 200 51 C248 50 288 66 314 95 C338 122 348 172 339 207 Q201 223 61 207 Z");
+    beanie({ fabric: fabric3, panel, stitch }) {
+      fabric3("M61 207 C53 169 66 124 90 96 C117 65 154 52 200 51 C248 50 288 66 314 95 C338 122 348 172 339 207 Q201 223 61 207 Z");
       panel("M65 190 Q200 204 335 190 L340 220 Q200 240 60 220 Z");
       for (let x = 70; x <= 330; x += 10) {
         const arc = 1 - ((x - 200) / 140) ** 2;
@@ -4075,41 +3919,41 @@ var ProceduralCharacters = (() => {
       stitch("M99 175 Q113 103 166 62 M268 172 Q263 110 226 55", 0.25);
       stitch("M70 187 Q200 200 330 187", 0.38, 1.8);
     },
-    cap({ fabric: fabric2, panel, stitch, highlight, accent, shadow }) {
-      fabric2("M64 205 Q60 134 99 97 Q135 60 199 58 Q271 58 309 99 Q340 134 342 208 Q207 228 64 205 Z");
+    cap({ fabric: fabric3, panel, stitch, highlight, accent, shadow }) {
+      fabric3("M64 205 Q60 134 99 97 Q135 60 199 58 Q271 58 309 99 Q340 134 342 208 Q207 228 64 205 Z");
       stitch("M70 195 Q200 209 338 200 M134 193 Q135 104 190 63 M255 195 Q256 105 207 63", 0.43, 2.3);
       accent("M190 60 Q199 50 211 59 Q207 65 190 60 Z", 0.8);
       panel("M69 203 Q154 185 247 190 Q334 194 365 211 Q384 221 374 230 Q354 239 308 226 Q199 209 74 226 Q61 220 69 203 Z", shadow);
       highlight("M74 208 Q174 188 269 199 Q328 205 359 219", 0.43, 2.5);
       stitch("M75 219 Q175 203 265 215 Q317 222 348 230", 0.24, 1.6, "5 5");
     },
-    beret({ fabric: fabric2, panel, stitch, highlight, accent, shadow }) {
-      fabric2("M61 202 Q47 179 56 149 Q70 103 119 74 C165 48 222 49 270 71 Q335 96 352 139 Q363 167 341 202 Q242 217 61 202 Z");
+    beret({ fabric: fabric3, panel, stitch, highlight, accent, shadow }) {
+      fabric3("M61 202 Q47 179 56 149 Q70 103 119 74 C165 48 222 49 270 71 Q335 96 352 139 Q363 167 341 202 Q242 217 61 202 Z");
       accent("M187 58 Q182 47 190 43 Q195 43 198 47 Q189 49 194 58 Z", 0.72);
       panel("M61 193 Q175 202 250 193 Q313 188 342 185 L340 208 Q214 229 61 212 Z", shadow);
       stitch("M63 180 Q116 109 197 99 Q264 88 311 111 M261 193 Q318 185 338 155", 0.29, 2.6);
       highlight("M76 156 Q98 110 157 85 Q179 75 213 73", 0.34, 3.2);
       stitch("M70 207 Q206 218 333 202", 0.48, 1.8, "4 5");
     },
-    bucket({ fabric: fabric2, panel, stitch, highlight, accent, shadow }) {
+    bucket({ fabric: fabric3, panel, stitch, highlight, accent, shadow }) {
       panel("M70 170 Q200 150 330 170 L371 218 Q334 229 299 226 Q200 237 100 226 Q49 229 30 219 Z", shadow);
-      fabric2("M59 199 L75 155 L86 112 Q93 82 128 70 Q205 45 278 72 Q314 84 321 111 L341 199 Q214 222 59 199 Z");
+      fabric3("M59 199 L75 155 L86 112 Q93 82 128 70 Q205 45 278 72 Q314 84 321 111 L341 199 Q214 222 59 199 Z");
       panel("M63 180 Q199 201 336 180 L342 201 Q201 223 58 201 Z");
       stitch("M94 111 Q193 80 310 111 M79 157 Q192 134 323 157", 0.42, 2.2);
       stitch("M44 214 Q200 235 355 214 M56 207 Q200 226 344 207", 0.52, 1.7, "4 5");
       highlight("M70 187 Q191 206 325 187", 0.38, 1.9);
       accent("M109 138 a3.4 3.4 0 1 1 0 .1 Z M285 138 a3.4 3.4 0 1 1 0 .1 Z", 0.55);
     },
-    flatcap({ fabric: fabric2, panel, stitch, highlight, shadow }) {
-      fabric2("M56 202 Q58 158 85 120 Q112 84 156 72 Q208 58 254 74 Q320 93 340 140 Q356 174 346 203 Q219 219 56 202 Z");
+    flatcap({ fabric: fabric3, panel, stitch, highlight, shadow }) {
+      fabric3("M56 202 Q58 158 85 120 Q112 84 156 72 Q208 58 254 74 Q320 93 340 140 Q356 174 346 203 Q219 219 56 202 Z");
       panel("M59 197 Q152 202 231 189 Q311 177 356 194 Q372 201 365 211 Q340 226 293 215 Q228 205 163 212 Q103 222 58 214 Z", shadow);
       panel("M59 200 Q89 152 156 120 Q236 80 291 102 Q324 117 343 160 Q355 173 347 190 Q306 182 243 192 Q151 207 59 200 Z");
       stitch("M66 197 Q157 201 241 188 Q318 177 342 186 M107 170 Q183 110 274 107", 0.38, 2.1, "5 4");
       highlight("M86 130 Q111 91 169 77 Q220 68 258 82", 0.36, 3.1);
     },
-    fedora({ fabric: fabric2, panel, stitch, highlight, accent, shadow }) {
+    fedora({ fabric: fabric3, panel, stitch, highlight, accent, shadow }) {
       panel("M71 178 Q199 157 330 179 C365 188 397 201 396 213 Q394 229 332 231 Q295 234 250 224 Q204 217 167 224 Q109 235 59 228 Q7 222 5 210 Q6 192 71 178 Z", shadow);
-      fabric2("M65 192 L78 125 Q82 91 111 68 Q139 48 166 65 Q199 80 231 63 Q269 44 292 69 Q324 95 330 123 L338 190 Q248 214 65 192 Z");
+      fabric3("M65 192 L78 125 Q82 91 111 68 Q139 48 166 65 Q199 80 231 63 Q269 44 292 69 Q324 95 330 123 L338 190 Q248 214 65 192 Z");
       panel("M67 172 Q204 197 334 171 L338 195 Q205 220 63 195 Z", shadow);
       accent("M68 187 Q199 212 336 186 L337 192 Q201 217 65 193 Z", 0.67);
       stitch("M123 72 Q158 92 197 91 Q238 91 273 71 M106 116 Q111 89 129 82 M294 113 Q290 92 275 82", 0.49, 2.5);
@@ -4123,16 +3967,16 @@ var ProceduralCharacters = (() => {
     ).toString(16).padStart(2, "0")).join("");
   }
   function drawHat({ head, person, create, layer: layer2 }) {
-    if (!Object.hasOwn(designs, person.hat)) return;
+    if (!Object.hasOwn(hats, person.hat)) return;
     const hex = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value ?? "") ? value : fallback;
     const color = hex(person.hatColor, "#454956");
-    const trim2 = hex(person.accent, "#c8a47f");
+    const trim3 = hex(person.accent, "#c8a47f");
     const shadow = tint(color, "#221b23", 0.36);
     const light = tint(color, "#fff1d9", 0.34);
     const fatness = Math.min(1, Math.max(0, person.face?.fatness ?? 0.5));
     const scale = (120 + 30 * fatness) / 140;
-    const hat2 = layer2(create("g", { transform: `translate(200 0) scale(${scale} 1) translate(-200 0)` }), "headwear");
-    hat2.setAttribute("data-hat", person.hat);
+    const hat3 = layer2(create("g", { transform: `translate(200 0) scale(${scale} 1) translate(-200 0)` }), "headwear");
+    hat3.setAttribute("data-hat", person.hat);
     const id = `hat-fabric-${++nextHat}`;
     const gradient2 = create("linearGradient", { id, x1: "20%", y1: "5%", x2: "75%", y2: "98%" });
     gradient2.append(
@@ -4142,9 +3986,9 @@ var ProceduralCharacters = (() => {
     );
     const defs = create("defs");
     defs.append(gradient2);
-    hat2.append(defs);
+    hat3.append(defs);
     const outline = { stroke: ink, "stroke-width": 4, "stroke-linejoin": "round" };
-    const paint = (d, fill, attrs) => hat2.append(create("path", { d, fill, ...attrs }));
+    const paint = (d, fill, attrs) => hat3.append(create("path", { d, fill, ...attrs }));
     const line = (d, stroke, opacity, width, dash) => paint(d, "none", {
       stroke,
       opacity,
@@ -4157,13 +4001,13 @@ var ProceduralCharacters = (() => {
       panel: (d, fill = tint(color, "#201922", 0.17)) => paint(d, fill, outline),
       stitch: (d, opacity, width = 2.4, dash) => line(d, ink, opacity, width, dash),
       highlight: (d, opacity, width) => line(d, light, opacity, width),
-      accent: (d, opacity) => paint(d, trim2, { opacity }),
+      accent: (d, opacity) => paint(d, trim3, { opacity }),
       shadow
     });
-    head.append(hat2);
+    head.append(hat3);
   }
 
-  // studio/portrait-hair.js
+  // studio/render/svg/portrait-hair.js
   var cuts = {
     waves: {
       back: "M64 172 Q-4 230 32 340 C-8 418 58 432 30 495 Q114 493 122 447 H284 Q350 487 380 453 Q332 420 366 347 Q385 257 325 159Z",
@@ -4215,35 +4059,35 @@ var ProceduralCharacters = (() => {
     }
     return `M59 282 Q12 263 34 219 Q-3 171 43 144${edge(crown, -1)} Q390 160 365 214 Q383 257 337 282 L317 218${edge(fringe, 1)} Q67 250 59 282Z`;
   }
-  function customHair({ hair: hair2, hairBack, person, create, layer: layer2 }) {
-    const { cut, hairColor: fill, hat: hat2 } = person;
+  function customHair({ hair: hair3, hairBack, person, headAnchor, create, layer: layer2 }) {
+    const { cut, hairColor: fill, hat: hat3 } = person;
     let { front, back, locks: locks2 } = cuts[cut];
     if (cut === "curls") front = curlyShape(person.appearance?.hairPhase ?? person.identity.phase);
     const scale = (120 + 30 * person.face.fatness) / 140;
     const side = person.appearance?.partSide ?? 1;
-    const matrix = `translate(200 0) scale(${side * scale} 1) translate(-200 0)`;
+    const matrix = `translate(${headAnchor.x} ${headAnchor.y - 440}) scale(${side * scale} 1) translate(-200 0)`;
     const shape = (d) => create("path", { d, fill, stroke: "#302324", "stroke-width": 5, "stroke-linejoin": "round" });
-    hair2.removeAttribute("transform");
-    hair2.replaceChildren();
+    hair3.removeAttribute("transform");
+    hair3.replaceChildren();
     const frontGroup = create("g", { transform: matrix });
     const backGroup = create("g", { transform: matrix });
     if (back) backGroup.append(shape(back));
-    if (cut === "bun" && !hat2) {
+    if (cut === "bun" && !hat3) {
       backGroup.append(shape("M207 145 C156 128 165 47 247 48 Q343 46 319 144Z"));
     }
     if (backGroup.childElementCount) hairBack.append(backGroup);
-    if (hat2) {
+    if (hat3) {
       frontGroup.setAttribute("transform", matrix + " translate(0 68) scale(1 .74)");
     }
     frontGroup.append(shape(front));
     const highlights = layer2(create("g"), "hair-highlights");
     highlights.append(create("path", { d: locks2, fill: "#ffdfae", opacity: 0.34 }));
     frontGroup.append(highlights);
-    hair2.append(frontGroup);
+    hair3.append(frontGroup);
     return highlights;
   }
 
-  // studio/portrait-anatomy.js
+  // studio/render/svg/portrait-anatomy.js
   function drawFeatures({ nose, ears, person, create, layer: layer2 }) {
     const { face, skin } = person;
     const { wide, noseSize: size3, noseLength: length, noseFlip } = person.anatomy;
@@ -4288,8 +4132,19 @@ var ProceduralCharacters = (() => {
     }
   }
 
-  // studio/portrait-bust.js
-  var ink2 = "#382622";
+  // studio/core/character/wardrobe.js
+  var outfits = Object.freeze({
+    hoodie: Object.freeze({ neckline: "crew", shading: 0 }),
+    blazer: Object.freeze({ neckline: "v", shading: 0 }),
+    zip: Object.freeze({ neckline: "crew", shading: 2 }),
+    stripes: Object.freeze({ neckline: "crew", shading: 1 }),
+    scarf: Object.freeze({ neckline: "crew", shading: 0 }),
+    polo: Object.freeze({ neckline: "scoop", shading: 0 }),
+    sweater: Object.freeze({ neckline: "crew", shading: 3 }),
+    denim: Object.freeze({ neckline: "v", shading: 0 })
+  });
+
+  // studio/render/svg/bust-geometry.js
   var builds = {
     slim: { neck: 65, shoulders: 293 },
     athletic: { neck: 68, shoulders: 307 },
@@ -4307,17 +4162,37 @@ var ProceduralCharacters = (() => {
     return `M${start} ${edge} C${start + 6} ${edge + depth - 7} 171 ${edge + depth} 200 ${edge + depth}
     S${end - 6} ${edge + depth - 7} ${end} ${edge}`;
   }
+  function bustGeometry(person) {
+    const { neck: halfNeck, shoulders } = builds[person.build] ?? builds.athletic;
+    const phase = Number.isFinite(person.identity?.phase) ? person.identity.phase : 0.5;
+    const wave = (offset) => Math.sin(phase * Math.PI * 2 + offset);
+    const neckBias = wave(0) * 2.6;
+    const leftHalfNeck = halfNeck + neckBias;
+    const rightHalfNeck = halfNeck - neckBias * 0.68;
+    const shoulderShift = wave(1.7) * 6.5;
+    const leftShoulders = shoulders + shoulderShift;
+    const rightShoulders = shoulders - shoulderShift * 0.72;
+    const shoulderDropL = wave(2.4) * 2.3;
+    const shoulderDropR = wave(4.1) * 2.3;
+    const left = 200 - leftHalfNeck;
+    const right = 200 + rightHalfNeck;
+    const outerLeft = 200 - leftShoulders;
+    const outerRight = 200 + rightShoulders;
+    const outfitKind = outfits[person.outfit]?.neckline;
+    const kind = outfitKind ?? (person.gender === "female" ? person.build === "slim" ? "v" : "scoop" : "crew");
+    const collarY = 548;
+    const spread = kind === "scoop" ? 24 : 14;
+    const collarL = left - spread;
+    const collarR = right + spread;
+    const stripeBow = 20 + wave(2.9) * 4;
+    const stripeTilt = wave(5.2) * 1.8;
+    const drape = wave(0.8) * 7;
+    return { left, right, outerLeft, outerRight, shoulderDropL, shoulderDropR, outfitKind, kind, collarY, collarL, collarR, stripeBow, stripeTilt, drape };
+  }
+
+  // studio/render/svg/portrait-bust.js
+  var ink2 = "#382622";
   var nextClothingClip = 0;
-  var outfitNecklines = {
-    hoodie: "crew",
-    blazer: "v",
-    zip: "crew",
-    stripes: "crew",
-    scarf: "crew",
-    polo: "scoop",
-    sweater: "crew",
-    denim: "v"
-  };
   function addOutfit({ shirt, person, create, layer: layer2, path, collarL, collarR, outerLeft, outerRight, stripeBow, stripeTilt }) {
     const outfit = person.outfit;
     const accent = person.accent ?? "#c6b79f";
@@ -4327,9 +4202,9 @@ var ProceduralCharacters = (() => {
     const clipId = `clothing-${++nextClothingClip}`;
     const clip = create("clipPath", { id: clipId });
     clip.append(create("path", { d: shirt.firstElementChild.getAttribute("d") }));
-    const fabric2 = layer2(create("g", { "clip-path": `url(#${clipId})` }), "outfit-" + outfit);
+    const fabric3 = layer2(create("g", { "clip-path": `url(#${clipId})` }), "outfit-" + outfit);
     const collar = layer2(create("g"), "outfit-collar");
-    shirt.append(clip, fabric2, collar);
+    shirt.append(clip, fabric3, collar);
     const l = collarL;
     const r = collarR;
     const lo = outerLeft + 72;
@@ -4353,7 +4228,7 @@ var ProceduralCharacters = (() => {
             { stroke: "#eee3cb", "stroke-width": 4 }
           )
         );
-        fabric2.append(detail(
+        fabric3.append(detail(
           "hood-seams",
           "M68 580 Q105 623 109 696 M332 580 Q295 623 291 696",
           "none",
@@ -4361,7 +4236,7 @@ var ProceduralCharacters = (() => {
         ));
         break;
       case "blazer":
-        fabric2.append(detail("blazer-shirt", "M132 558 Q200 583 268 558 L214 692 L186 692 Z", accent));
+        fabric3.append(detail("blazer-shirt", "M132 558 Q200 583 268 558 L214 692 L186 692 Z", accent));
         collar.append(
           detail("left-lapel", `M${l - 6} 547 L155 561 Q170 599 201 681
           L126 617 L144 603 L112 586 Z`, person.top),
@@ -4372,7 +4247,7 @@ var ProceduralCharacters = (() => {
         );
         break;
       case "zip":
-        fabric2.append(
+        fabric3.append(
           detail("zip-placket", "M190 574 H210 V706 H190 Z", accent),
           detail("zip-teeth", "M200 581 V706", "none", { "stroke-dasharray": "2 4", "stroke-width": 5 }),
           detail("zip-pockets", "M111 652 L148 634 M289 652 L252 634", "none", { "stroke-width": 5 })
@@ -4386,7 +4261,7 @@ var ProceduralCharacters = (() => {
         break;
       case "stripes":
         for (const y of [587, 621, 655, 689, 723]) {
-          fabric2.append(path("stripe", `M-135 ${y - stripeTilt} Q200 ${y + stripeBow} 535 ${y + stripeTilt}
+          fabric3.append(path("stripe", `M-135 ${y - stripeTilt} Q200 ${y + stripeBow} 535 ${y + stripeTilt}
           V${y + 14 + stripeTilt} Q200 ${y + 14 + stripeBow} -135 ${y + 14 - stripeTilt} Z`, accent));
         }
         break;
@@ -4415,7 +4290,7 @@ var ProceduralCharacters = (() => {
           "none",
           { stroke: accent, "stroke-width": 11 }
         ));
-        fabric2.append(
+        fabric3.append(
           detail("sweater-yoke", `M${lo} 594 Q112 596 200 624 Q288 596 ${ro} 594
           L${ro} 606 Q288 609 200 638 Q112 609 ${lo} 606 Z`, accent),
           detail(
@@ -4427,7 +4302,7 @@ var ProceduralCharacters = (() => {
         );
         break;
       case "denim":
-        fabric2.append(
+        fabric3.append(
           detail(
             "denim-yoke",
             `M${lo} 593 L132 619 H268 L${ro} 593`,
@@ -4456,30 +4331,22 @@ var ProceduralCharacters = (() => {
     }
   }
   function drawBust({ neck, shirt, person, create, layer: layer2 }) {
-    const { neck: halfNeck, shoulders } = builds[person.build] ?? builds.athletic;
-    const phase = Number.isFinite(person.identity?.phase) ? person.identity.phase : 0.5;
-    const wave = (offset) => Math.sin(phase * Math.PI * 2 + offset);
-    const neckBias = wave(0) * 2.6;
-    const leftHalfNeck = halfNeck + neckBias;
-    const rightHalfNeck = halfNeck - neckBias * 0.68;
-    const shoulderShift = wave(1.7) * 6.5;
-    const leftShoulders = shoulders + shoulderShift;
-    const rightShoulders = shoulders - shoulderShift * 0.72;
-    const shoulderDropL = wave(2.4) * 2.3;
-    const shoulderDropR = wave(4.1) * 2.3;
-    const left = 200 - leftHalfNeck;
-    const right = 200 + rightHalfNeck;
-    const outerLeft = 200 - leftShoulders;
-    const outerRight = 200 + rightShoulders;
-    const outfitKind = outfitNecklines[person.outfit];
-    const kind = outfitKind ?? (person.gender === "female" ? person.build === "slim" ? "v" : "scoop" : "crew");
-    const collarY = 548;
-    const spread = kind === "scoop" ? 24 : 14;
-    const collarL = left - spread;
-    const collarR = right + spread;
-    const stripeBow = 20 + wave(2.9) * 4;
-    const stripeTilt = wave(5.2) * 1.8;
-    const drape = wave(0.8) * 7;
+    const {
+      left,
+      right,
+      outerLeft,
+      outerRight,
+      shoulderDropL,
+      shoulderDropR,
+      outfitKind,
+      kind,
+      collarY,
+      collarL,
+      collarR,
+      stripeBow,
+      stripeTilt,
+      drape
+    } = bustGeometry(person);
     const path = (name, d, fill, attrs = {}) => layer2(create("path", { d, fill, ...attrs }), name);
     const outline = { stroke: ink2, "stroke-width": 4, "stroke-linejoin": "round" };
     const seam = { stroke: ink2, "stroke-width": 3, "stroke-linecap": "round" };
@@ -4530,7 +4397,7 @@ var ProceduralCharacters = (() => {
     }
   }
 
-  // studio/portrait-geometry.js
+  // studio/render/svg/portrait-geometry.js
   var locks = {
     crop: [
       "M78 192 Q122 102 222 108 Q135 128 78 192 M140 175 Q202 97 285 138 Q199 125 140 175",
@@ -4545,14 +4412,14 @@ var ProceduralCharacters = (() => {
       "M38 278 Q136 221 162 119 Q139 249 38 278 M253 119 Q281 251 368 307 Q279 274 253 119"
     ]
   };
-  function hairTexture(hair2, type, id, create, layer2) {
-    const gradient2 = hair2.querySelector("linearGradient");
+  function hairTexture(hair3, type, id, create, layer2) {
+    const gradient2 = hair3.querySelector("linearGradient");
     if (gradient2) {
       gradient2.id = id + "-fade";
-      hair2.querySelector("path").style.fill = "url(#" + gradient2.id + ")";
+      hair3.querySelector("path").style.fill = "url(#" + gradient2.id + ")";
     }
     const clip = create("clipPath", { id: id + "-locks" });
-    for (const path of hair2.querySelectorAll("path")) {
+    for (const path of hair3.querySelectorAll("path")) {
       clip.append(create("path", { d: path.getAttribute("d") }));
     }
     const detail = layer2(create("g", { "clip-path": "url(#" + clip.id + ")" }), "hair-detail");
@@ -4575,11 +4442,11 @@ var ProceduralCharacters = (() => {
         create("path", { d: dark, fill: "#130c13", opacity: 0.38 })
       );
     }
-    hair2.append(clip, detail);
+    hair3.append(clip, detail);
     return detail;
   }
-  function prepareGeometry({ skinShape, silhouette: silhouette2, nose, hair: hair2, person, id, create, layer: layer2, highlights }) {
-    const detail = highlights ?? hairTexture(hair2, person.hair, id, create, layer2);
+  function prepareGeometry({ skinShape, silhouette: silhouette2, nose, hair: hair3, person, id, create, layer: layer2, highlights }) {
+    const detail = highlights ?? hairTexture(hair3, person.hair, id, create, layer2);
     const noseBase = nose.getAttribute("transform") || "";
     const { cranialShape, cheekShape, jawAngle, chinShape, cant, faceLength } = person.anatomy ?? anatomyFor(person);
     const cheekWidth = 0.018 * cranialShape + 0.027 * cheekShape;
@@ -4604,7 +4471,7 @@ var ProceduralCharacters = (() => {
           const t = Math.max(0, Math.min(1, (y - 326) / 110));
           const weight = Math.max(0, Math.min(1, (point.y - 348) / 152));
           const cheek = Math.exp(-Math.pow((y - 378) / 37, 2));
-          const lower2 = Math.max(0, Math.min(1, (y - 365) / 100));
+          const lower3 = Math.max(0, Math.min(1, (y - 365) / 100));
           const chin = Math.max(0, Math.min(1, (y - 410) / 70));
           const center = Math.max(0, 1 - Math.abs(x - 200) / 42);
           return {
@@ -4613,17 +4480,17 @@ var ProceduralCharacters = (() => {
             weight: weight * weight,
             offset: (x - 200) * t * t * (3 - 2 * t),
             cheek,
-            lower: lower2,
+            lower: lower3,
             chin,
             center
           };
         });
       }
-      return "M" + samples.map(({ x, y, weight, offset, cheek, lower: lower2, chin, center }) => {
-        const profile = 1 + cheekWidth * cheek + (jawAngle + 0.04 * cranialShape) * lower2 * (1 - lower2 * 0.55) + chinTaper * chin;
-        const asym = cant * lower2;
-        const round2 = 4 * chinShape * chin * center;
-        return ((x - 200) * profile + 200 + asym + (width - 1) * offset).toFixed(2) + " " + (y + (drop + faceLength) * weight + round2).toFixed(2);
+      return "M" + samples.map(({ x, y, weight, offset, cheek, lower: lower3, chin, center }) => {
+        const profile = 1 + cheekWidth * cheek + (jawAngle + 0.04 * cranialShape) * lower3 * (1 - lower3 * 0.55) + chinTaper * chin;
+        const asym = cant * lower3;
+        const round = 4 * chinShape * chin * center;
+        return ((x - 200) * profile + 200 + asym + (width - 1) * offset).toFixed(2) + " " + (y + (drop + faceLength) * weight + round).toFixed(2);
       }).join("L") + "Z";
     }
     function moveJaw(width, opening) {
@@ -4642,6 +4509,195 @@ var ProceduralCharacters = (() => {
       detail.setAttribute("opacity", hairDetail);
     }
     return { moveJaw, applyStyle };
+  }
+
+  // studio/render/svg/portrait-details.js
+  var clamp14 = (value, min, max) => Math.min(max, Math.max(min, value));
+  var nextMouthClip = 0;
+  function colorMix(color, target2, amount2) {
+    const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(color ?? "");
+    const source = hex ? hex[1].length === 3 ? [...hex[1]].map((value) => parseInt(value + value, 16)) : [0, 2, 4].map((index) => parseInt(hex[1].slice(index, index + 2), 16)) : [190, 145, 128];
+    const mix4 = clamp14(amount2, 0, 1);
+    return `#${source.map((value, index) => Math.round(value * (1 - mix4) + target2[index] * mix4).toString(16).padStart(2, "0")).join("")}`;
+  }
+  function lipPalette(person) {
+    const phase = Number.isFinite(person.identity?.phase) ? person.identity.phase : 0.5;
+    const hue = Math.sin(phase * Math.PI * 2);
+    const warmth = Math.cos(phase * Math.PI * 2);
+    const base = [112 + hue * 9, 48 + warmth * 5, 58 + hue * 6];
+    const light = [171 + hue * 7, 94 + warmth * 8, 99 + hue * 5];
+    return {
+      upper: colorMix(person.skin, base, 0.54),
+      lower: colorMix(person.skin, base.map((value, index) => value + [22, 16, 16][index]), 0.48),
+      light: colorMix(person.skin, light, 0.46),
+      shade: colorMix(person.skin, [77 + hue * 5, 37 + warmth * 3, 43 + hue * 4], 0.56),
+      seam: colorMix(person.skin, [62, 33, 37], 0.66),
+      tooth: colorMix(person.skin, [253, 244, 224], 0.82),
+      toothShade: colorMix(person.skin, [182, 152, 137], 0.47)
+    };
+  }
+  function lipArc(half, left, middle, right, rounding, bow = 0) {
+    const outer = 200 - half;
+    const inner = half * 0.42;
+    const shoulder = half * (0.35 - rounding * 0.29);
+    return {
+      start: `M${outer} ${left}`,
+      forward: `C${outer + shoulder} ${left + (middle - left) * 0.54} ${200 - inner} ${middle + bow} 200 ${middle}
+      C${200 + inner} ${middle + bow} ${200 + half - shoulder} ${right + (middle - right) * 0.54} ${200 + half} ${right}`,
+      reverse: `C${200 + half - shoulder} ${right + (middle - right) * 0.54} ${200 + inner} ${middle + bow} 200 ${middle}
+      C${200 - inner} ${middle + bow} ${outer + shoulder} ${left + (middle - left) * 0.54} ${outer} ${left}`
+    };
+  }
+  var between2 = (top, bottom) => `${top.start} ${top.forward} ${bottom.reverse} Z`;
+  function addMouth(lips, person, create, layer2) {
+    const path = (name, fill, attrs = {}) => layer2(create("path", { fill, ...attrs }), name);
+    const clipId = `portrait-mouth-${++nextMouthClip}`;
+    const colors3 = lipPalette(person);
+    const phase = Number.isFinite(person.identity?.phase) ? person.identity.phase : 0.5;
+    const trait = Math.sin(phase * Math.PI * 2);
+    const defs = create("defs");
+    const gradient2 = (id, stops2, x2 = "0%", y2 = "100%") => {
+      const node = create("linearGradient", { id, x1: "0%", y1: "0%", x2, y2 });
+      for (const [offset, color, opacity = 1] of stops2) {
+        node.append(create("stop", { offset, "stop-color": color, "stop-opacity": opacity }));
+      }
+      defs.append(node);
+      return `url(#${id})`;
+    };
+    const upperFill = gradient2(`${clipId}-upper`, [["0%", colors3.light, 0.72], ["44%", colors3.upper], ["100%", colors3.shade]]);
+    const lowerFill = gradient2(`${clipId}-lower`, [["0%", colors3.shade, 0.9], ["43%", colors3.lower], ["100%", colors3.light, 0.88]]);
+    const toothFill = gradient2(`${clipId}-teeth`, [["0%", colors3.toothShade, 0.58], ["19%", colors3.tooth], ["50%", "#fff8e9"], ["81%", colors3.tooth], ["100%", colors3.toothShade, 0.58]], "100%", "0%");
+    const clip = create("clipPath", { id: clipId });
+    const opening = create("path");
+    clip.append(opening);
+    const highlightClip = create("clipPath", { id: `${clipId}-highlight` });
+    const lowerLipBounds = create("path");
+    highlightClip.append(lowerLipBounds);
+    const clipped = { "clip-path": `url(#${clipId})` };
+    const upperLip = path("upper-lip", upperFill);
+    const lowerLip = path("lower-lip", lowerFill);
+    const cavity = path("mouth-interior", "#43282d");
+    const teeth3 = path("upper-teeth", toothFill, clipped);
+    const tongue = path("tongue", "#c47376", clipped);
+    const shine = path("lower-lip-volume", "none", {
+      "stroke-linecap": "round",
+      "stroke-width": 2.4,
+      "clip-path": `url(#${clipId}-highlight)`
+    });
+    const seam = path("lip-seam", "none", { "stroke-linecap": "round" });
+    const corners = [-1, 1].map((sign, index) => path(`mouth-corner-${index ? "right" : "left"}`, "none", {
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
+    }));
+    lips.replaceChildren(defs, clip, highlightClip, upperLip, lowerLip, cavity, tongue, teeth3, shine, seam, ...corners);
+    return (pose, style) => {
+      const { tension = 0, teeth: toothPose = 75 } = pose;
+      const lipAmount = clamp14(style.lips ?? 0, 0, 1);
+      const gape = clamp14((pose.open ?? 0) / 100, 0, 1);
+      const { closure: closure2, rounding, biteAmount, tongueAmount, half, left, right, gap, upperMid, lowerMid } = mouthLandmarks(pose, style);
+      const cornerLift = trait * 0.62;
+      const leftY = left + cornerLift;
+      const rightY = right - cornerLift * 0.7;
+      const cupidBow = 0.9 + Math.cos(phase * Math.PI * 2) * 0.75;
+      const upper3 = lipArc(half, leftY, upperMid, rightY, rounding, cupidBow);
+      const lower3 = lipArc(half, leftY, lowerMid, rightY, rounding);
+      const thickness = (1 - clamp14(tension / 100, 0, 1) * 0.55) * (1 - closure2 * 0.42);
+      const fullness = 1 + trait * 0.055;
+      const upperOuter = lipArc(half, leftY, upperMid - (4.4 + fullness * 0.65) * thickness, rightY, rounding, -2.7 * thickness);
+      const lowerDepth = (6.4 + rounding * 1.8 - biteAmount * 1.8) * thickness * fullness;
+      const lowerOuter = lipArc(half, leftY, lowerMid + lowerDepth, rightY, rounding, lowerDepth * 0.08);
+      upperLip.setAttribute("d", between2(upperOuter, upper3));
+      const lowerLipPath = between2(lower3, lowerOuter);
+      lowerLip.setAttribute("d", lowerLipPath);
+      lowerLipBounds.setAttribute("d", lowerLipPath);
+      upperLip.setAttribute("opacity", lipAmount * 0.82);
+      lowerLip.setAttribute("opacity", lipAmount * 0.77);
+      const hasGap = gap > 0.15;
+      const interior = hasGap ? between2(upper3, lower3) : "";
+      opening.setAttribute("d", interior);
+      cavity.setAttribute("d", interior);
+      cavity.setAttribute("opacity", Number(hasGap));
+      seam.setAttribute("d", `${upper3.start} ${upper3.forward}`);
+      seam.setAttribute("stroke", colors3.seam);
+      seam.setAttribute("stroke-width", (1.45 + closure2 * 0.48 + lipAmount * 0.38) * (style.outline ?? 1));
+      seam.setAttribute("opacity", (1 - clamp14(gap / 8, 0, 1)) * (0.68 + lipAmount * 0.18));
+      const toothHalf = Math.min(half * (0.74 - rounding * 0.23), 33);
+      const toothTop = Math.max(upperMid + 1.8, 421 + (1 - gape) * 8);
+      const toothEdge = Math.min(lowerMid - 1.4, upperMid + gap * (0.3 + biteAmount * 0.34 - tongueAmount * 0.08));
+      const toothHeight = Math.max(0, toothEdge - toothTop);
+      const toothInset = Math.min(2.4, toothHeight * 0.42);
+      teeth3.setAttribute("d", toothHeight > 0.7 ? `M${200 - toothHalf + 1.8} ${toothTop}
+      Q200 ${toothTop - 0.8} ${200 + toothHalf - 1.8} ${toothTop}
+      C${200 + toothHalf} ${toothTop + toothHeight * 0.3} ${200 + toothHalf - toothInset} ${toothEdge - toothInset} ${200 + toothHalf - toothInset} ${toothEdge}
+      Q200 ${toothEdge + 0.65} ${200 - toothHalf + toothInset} ${toothEdge}
+      C${200 - toothHalf + toothInset} ${toothEdge - toothInset} ${200 - toothHalf} ${toothTop + toothHeight * 0.3} ${200 - toothHalf + 1.8} ${toothTop} Z` : "");
+      teeth3.setAttribute("opacity", hasGap ? clamp14(toothPose / 100, 0, 1) * clamp14(gap / 8, 0, 1) * (1 - rounding * 0.94) * (1 - tongueAmount * 0.38) : 0);
+      const tongueHalf = half * (0.37 + tongueAmount * 0.11);
+      const tongueTip = lowerMid - gap * (0.27 + tongueAmount * 0.45);
+      tongue.setAttribute("d", `M${200 - tongueHalf} ${lowerMid + 1}
+      Q${200 - tongueHalf * 0.66} ${tongueTip} 200 ${tongueTip}
+      Q${200 + tongueHalf * 0.69} ${tongueTip} ${200 + tongueHalf} ${lowerMid + 1} Z`);
+      tongue.setAttribute("opacity", hasGap ? tongueAmount * clamp14(gap / 6, 0, 1) * 0.84 : 0);
+      const highlightArc = lipArc(
+        half * 0.34,
+        lowerMid + lowerDepth * 0.41,
+        lowerMid + lowerDepth * 0.58,
+        lowerMid + lowerDepth * 0.41,
+        0
+      );
+      shine.setAttribute("d", `${highlightArc.start} ${highlightArc.forward}`);
+      shine.setAttribute("stroke", colors3.light);
+      shine.setAttribute("stroke-width", 1.55 + fullness * 0.42);
+      shine.setAttribute("opacity", lipAmount * thickness * 0.32);
+      for (let index = 0; index < corners.length; index++) {
+        const sign = index ? 1 : -1;
+        const node = corners[index];
+        const x = 200 + sign * half;
+        const y = index ? rightY : leftY;
+        const turn = (pose.smile ?? 0) * sign + (index ? pose.cornerR ?? 0 : pose.cornerL ?? 0);
+        const rise = clamp14(turn * -0.018, -1.5, 1.5) + (index ? -cornerLift * 0.12 : cornerLift * 0.12);
+        node.setAttribute("d", `M${x - sign * 2.2} ${y + rise * 0.28} Q${x} ${y + rise + 1.1} ${x + sign * 3.2} ${y + rise + 0.5}`);
+        node.setAttribute("stroke", colors3.seam);
+        node.setAttribute("stroke-width", 1.15 * (style.outline ?? 1));
+        node.setAttribute("opacity", lipAmount * (0.4 + closure2 * 0.22) * (1 - clamp14(gap / 22, 0, 0.75)));
+      }
+    };
+  }
+  function addDetails({ eyes: eyes2, lips, person, create, layer: layer2 }) {
+    const eyelids = eyes2.map(({ lid, paths }, i) => {
+      const side = i ? "right" : "left";
+      const shade = layer2(create("path", {
+        transform: "translate(0 8) scale(.9 1)",
+        opacity: 0
+      }), `lower-eye-shade-${side}`);
+      const fold = layer2(create("path", {
+        transform: "translate(0 -9) scale(.79 .86)",
+        fill: "none",
+        "stroke-width": 3.6,
+        "stroke-linecap": "round",
+        opacity: 0
+      }), `eyelid-fold-${side}`);
+      paths[1].before(shade);
+      lid.append(fold);
+      return { shade, fold, contour: paths[1], upper: paths[2] };
+    });
+    const mouth3 = addMouth(lips, person, create, layer2);
+    return (pose, style, blink = 0) => {
+      const { lids = 0 } = pose;
+      const lidAmount = style.eyelid ?? 0;
+      const ink3 = style.ink ?? "#382622";
+      for (const { shade, fold, contour, upper: upper3 } of eyelids) {
+        const visible = lidAmount * (1 - blink);
+        shade.setAttribute("opacity", visible * (0.15 + Math.max(0, -lids) * 16e-4));
+        fold.setAttribute("opacity", visible * 0.55);
+        if (visible <= 0) continue;
+        shade.setAttribute("fill", ink3);
+        shade.setAttribute("d", contour.getAttribute("d"));
+        fold.setAttribute("stroke", ink3);
+        fold.setAttribute("d", upper3.getAttribute("d"));
+      }
+      mouth3(pose, style);
+    };
   }
 
   // studio/facesjs.generated.js
@@ -5117,7 +5173,7 @@ var ProceduralCharacters = (() => {
   var require_a2c = __commonJS({
     "node_modules/svgpath/lib/a2c.js"(exports, module) {
       "use strict";
-      var TAU3 = Math.PI * 2;
+      var TAU4 = Math.PI * 2;
       var TINY_LAMBDA = Math.pow(Math.sin(Math.PI / 2e6), 2);
       function unit_vector_angle(ux, uy, vx, vy) {
         var sign = ux * vy - uy * vx < 0 ? -1 : 1;
@@ -5154,10 +5210,10 @@ var ProceduralCharacters = (() => {
         var theta1 = unit_vector_angle(1, 0, v1x, v1y);
         var delta_theta = unit_vector_angle(v1x, v1y, v2x, v2y);
         if (fs === 0 && delta_theta > 0) {
-          delta_theta -= TAU3;
+          delta_theta -= TAU4;
         }
         if (fs === 1 && delta_theta < 0) {
-          delta_theta += TAU3;
+          delta_theta += TAU4;
         }
         return [cx, cy, theta1, delta_theta];
       }
@@ -5170,8 +5226,8 @@ var ProceduralCharacters = (() => {
         return [x1, y1, x1 - y1 * alpha, y1 + x1 * alpha, x2 + y2 * alpha, y2 - x2 * alpha, x2, y2];
       }
       module.exports = function a2c(x1, y1, x2, y2, fa, fs, rx, ry, phi) {
-        var sin_phi = Math.sin(phi * TAU3 / 360);
-        var cos_phi = Math.cos(phi * TAU3 / 360);
+        var sin_phi = Math.sin(phi * TAU4 / 360);
+        var cos_phi = Math.cos(phi * TAU4 / 360);
         var x1p = cos_phi * (x1 - x2) / 2 + sin_phi * (y1 - y2) / 2;
         var y1p = -sin_phi * (x1 - x2) / 2 + cos_phi * (y1 - y2) / 2;
         if (x1p === 0 && y1p === 0) {
@@ -5194,7 +5250,7 @@ var ProceduralCharacters = (() => {
         var result = [];
         var theta1 = cc[2];
         var delta_theta = cc[3];
-        var segments = Math.max(Math.ceil(Math.abs(delta_theta) / (TAU3 / 4)), 1);
+        var segments = Math.max(Math.ceil(Math.abs(delta_theta) / (TAU4 / 4)), 1);
         delta_theta /= segments;
         for (var i = 0; i < segments; i++) {
           result.push(approximate_unit_arc(theta1, delta_theta));
@@ -5776,7 +5832,7 @@ var ProceduralCharacters = (() => {
     return typeof color === "string" && colorRegex.test(color);
   };
   var import_dlv = __toESM(require_dlv_umd(), 1);
-  var colors2 = {
+  var colors = {
     white: {
       skin: ["#f2d6cb", "#ddb7a0"],
       hair: [
@@ -5956,8 +6012,8 @@ var ProceduralCharacters = (() => {
     face = deepCopy(face);
     override_default(face, overrides);
     const safeColor = (color, fallback) => isValidColor(color) ? color : fallback;
-    face.body.color = safeColor(face.body.color, colors2.white.skin[0]);
-    face.hair.color = safeColor(face.hair.color, colors2.white.hair[0]);
+    face.body.color = safeColor(face.body.color, colors.white.skin[0]);
+    face.hair.color = safeColor(face.hair.color, colors.white.hair[0]);
     face.head.shave = safeColor(face.head.shave, "rgba(0,0,0,0)");
     face.teamColors = defaultTeamColors.map(
       (fallback, i) => safeColor(face.teamColors?.[i], fallback)
@@ -6067,13 +6123,13 @@ var ProceduralCharacters = (() => {
   };
   var import_svgpath = __toESM(require_svgpath2(), 1);
 
-  // studio/portrait-base.js
+  // studio/render/svg/portrait-base.js
   var portraitHair = { crop: "crop", bob: "female4", buzz: "short-fade", ponytail: "female5" };
   function renderPortrait(target2, appearance) {
-    const { face, skin, hair: hair2, hairColor, top } = appearance;
+    const { face, skin, hair: hair3, hairColor, top } = appearance;
     display(target2, face, {
       body: { color: skin },
-      hair: { id: portraitHair[hair2], color: hairColor },
+      hair: { id: portraitHair[hair3], color: hairColor },
       teamColors: [top, top, top]
     });
     const svg = target2.querySelector("svg");
@@ -6083,9 +6139,9 @@ var ProceduralCharacters = (() => {
       ponytail: "M270 180 Q370 135 360 285 Q340 425 408 525 Q292 500 296 372 Z",
       bob: "M68 240 Q45 350 57 479 Q200 501 343 479 Q355 350 332 240 Q200 80 68 240 Z"
     };
-    if (backHair[hair2]) {
+    if (backHair[hair3]) {
       const silhouette2 = document.createElementNS(svg.namespaceURI, "path");
-      silhouette2.setAttribute("d", backHair[hair2]);
+      silhouette2.setAttribute("d", backHair[hair3]);
       silhouette2.setAttribute("fill", hairColor);
       silhouette2.setAttribute("stroke", "#251c20");
       silhouette2.setAttribute("stroke-width", "5");
@@ -6093,174 +6149,10 @@ var ProceduralCharacters = (() => {
     }
   }
 
-  // studio/portrait-styles.js
-  var LIGHT_FIELDS = [
-    ["direction", "Kierunek ↔", -1, 1, 0.01],
-    ["elevation", "Wysokość ↕", -1, 1, 0.01],
-    ["power", "Siła światła", 0, 1, 0.01],
-    ["softness", "Miękkość", 0, 1, 0.01],
-    ["fill", "Wypełnienie", 0, 1, 0.01],
-    ["rim", "Światło krawędzi", 0, 1, 0.01],
-    ["warmth", "Ciepło", -1, 1, 0.01],
-    ["exposure", "Ekspozycja EV", -1, 1, 0.01],
-    ["contact", "Cień kontaktowy", 0, 1, 0.01],
-    ["sheen", "Połysk", 0, 1, 0.01]
-  ];
-  var MATERIAL_FIELDS = [
-    ["skinDetail", "Skóra", 0, 1, 0.01],
-    ["eyeDetail", "Oczy", 0, 1, 0.01],
-    ["strands", "Włosy", 0, 1, 0.01]
-  ];
-  var FIELDS = [
-    ["outline", "Grubość konturu", 0.65, 1.55, 0.01],
-    ["eyes", "Wielkość oczu", 0.85, 1.2, 0.01],
-    ["mouth", "Wielkość ust", 0.85, 1.2, 0.01],
-    ["blush", "Rumieńce", 0, 1.8, 0.01],
-    ["creases", "Zmarszczki", 0, 1, 0.01],
-    ["shadow", "Głębia cienia", 0, 1, 0.01],
-    ["saturation", "Nasycenie", 0.5, 1.4, 0.01],
-    ["contrast", "Kontrast", 0.75, 1.4, 0.01],
-    ["grain", "Ziarno", 0, 1, 0.01],
-    ["jaw", "Kształt szczęki", 0.85, 1.15, 0.01],
-    ["nose", "Wielkość nosa", 0.8, 1.2, 0.01],
-    ["eyelid", "Powieki", 0, 1, 0.01],
-    ["lips", "Kontur ust", 0, 1, 0.01],
-    ["hairDetail", "Pasma włosów", 0, 1, 0.01]
-  ];
-  var DEFAULTS = Object.freeze({
-    skinDetail: 0,
-    eyeDetail: 0,
-    strands: 0,
-    relief: "paint",
-    outlines: true,
-    outline: 1,
-    eyes: 1,
-    mouth: 1,
-    blush: 1,
-    creases: 0,
-    shadow: 0,
-    saturation: 1,
-    contrast: 1,
-    grain: 0,
-    ink: "#382622",
-    eyeShape: "classic",
-    jaw: 1,
-    nose: 1,
-    eyelid: 0,
-    lips: 0,
-    hairDetail: 0,
-    light: LIGHTS.flat
-  });
-  var styles = {
-    classic: Object.freeze({ ...DEFAULTS }),
-    editorial: Object.freeze({
-      ...DEFAULTS,
-      outline: 1.18,
-      eyes: 0.93,
-      mouth: 0.96,
-      blush: 0.48,
-      creases: 0.28,
-      shadow: 0.48,
-      saturation: 0.84,
-      contrast: 1.14,
-      grain: 0.06,
-      ink: "#29252b",
-      eyeShape: "angular",
-      jaw: 1.12,
-      nose: 0.87,
-      eyelid: 0.45,
-      lips: 0.5,
-      hairDetail: 0.5,
-      light: LIGHTS.studio
-    }),
-    painted: Object.freeze({
-      ...DEFAULTS,
-      outline: 1.12,
-      eyes: 0.96,
-      mouth: 1.02,
-      blush: 0.62,
-      creases: 0.42,
-      shadow: 0.32,
-      saturation: 0.78,
-      contrast: 1.04,
-      grain: 0.18,
-      ink: "#352d2b",
-      eyeShape: "classic",
-      jaw: 0.94,
-      nose: 1.08,
-      eyelid: 0.7,
-      lips: 0.75,
-      hairDetail: 0.85,
-      light: LIGHTS.window
-    })
-  };
-  var PRESETS = Object.freeze({
-    ...styles,
-    natural: Object.freeze({
-      ...styles.painted,
-      outlines: false,
-      relief: "cast",
-      skinDetail: 0.9,
-      eyeDetail: 0.85,
-      strands: 0.9
-    })
-  });
-  function validateStyle(input) {
-    if (!input || typeof input !== "object" || Array.isArray(input)) {
-      throw new TypeError("Style must be a JSON object");
-    }
-    const expected = Object.keys(DEFAULTS);
-    if (Object.keys(input).length !== expected.length || expected.some((key) => !Object.hasOwn(input, key))) {
-      throw new TypeError("Style must contain every supported field exactly once");
-    }
-    if (!input.light || typeof input.light !== "object" || Array.isArray(input.light) || Object.keys(input.light).length !== LIGHT_FIELDS.length) throw new TypeError("Invalid light settings");
-    const style = { light: {} };
-    for (const [key, , min, max] of [...FIELDS, ...MATERIAL_FIELDS, ...LIGHT_FIELDS]) {
-      const lightField = Object.hasOwn(LIGHTS.flat, key);
-      const value = (lightField ? input.light : input)[key];
-      if (typeof value !== "number") {
-        throw new TypeError(`${key} must be a number`);
-      }
-      if (!Number.isFinite(value) || value < min || value > max) {
-        throw new RangeError(`${key} must be a finite number between ${min} and ${max}`);
-      }
-      (lightField ? style.light : style)[key] = value;
-    }
-    if (typeof input.ink !== "string" || !/^#[\da-fA-F]{6}$/.test(input.ink)) {
-      throw new TypeError("ink must be a six-digit hexadecimal color");
-    }
-    if (input.eyeShape !== "classic" && input.eyeShape !== "angular") {
-      throw new TypeError('eyeShape must be "classic" or "angular"');
-    }
-    if (typeof input.outlines !== "boolean") throw new TypeError("outlines must be boolean");
-    if (!["paint", "surface", "cast"].includes(input.relief)) throw new TypeError("Invalid skin relief");
-    style.relief = input.relief;
-    style.outlines = input.outlines;
-    style.ink = input.ink.toLowerCase();
-    style.eyeShape = input.eyeShape;
-    return style;
-  }
-
-  // studio/portrait-rig.js
-  var classic = PRESETS.classic;
-  var eyeAnchors = [{ x: 140, y: 310 }, { x: 260, y: 310 }];
+  // studio/render/svg/portrait-rig.js
+  var classic2 = PRESETS.classic;
   var mouthAnchor = { x: 200, y: 436 };
-  var clamp13 = (value, min, max) => Math.min(max, Math.max(min, value));
   var nextRig = 0;
-  function eyePaths(person, pose, style, sign, width, follow, blink, cheekLift) {
-    const bounds2 = lidBounds(person, pose, sign, 0, follow, blink, cheekLift);
-    const upper2 = [], lower2 = [];
-    const count = style.eyeShape === "angular" ? 4 : 24;
-    const scale = style.eyes / PRESETS.natural.eyes;
-    for (let i = 0; i <= count; i++) {
-      const t = -Math.cos(i * Math.PI / count);
-      const [a, b] = bounds2(t);
-      const x = (sign * width * t).toFixed(2);
-      upper2.push(x + " " + (a * scale).toFixed(2));
-      lower2.push(x + " " + (b * scale).toFixed(2));
-    }
-    return ["M" + upper2.join("L"), "L" + lower2.reverse().join("L") + "Z"];
-  }
   function layer(node, name, anchor) {
     node.setAttribute("data-layer", name);
     if (anchor) node.setAttribute("data-anchor", `${anchor.x} ${anchor.y}`);
@@ -6291,8 +6183,7 @@ var ProceduralCharacters = (() => {
       noseY,
       noseWidth,
       mouthY,
-      mouthWidth,
-      jawWidth
+      mouthWidth
     } = person.identity;
     renderPortrait(target2, person);
     const svg = target2.querySelector("svg");
@@ -6328,13 +6219,14 @@ var ProceduralCharacters = (() => {
     const skin = layer(layers[firstHead + 2], "skin");
     layers.slice(firstHead + 3, -7).forEach((detail, index) => layer(detail, `detail-${index}`));
     const stamp = person.face.miscLine?.id === "freckles1" && layers[firstHead + 3]?.dataset.layer === "detail-0";
-    const [left, right, browL, browR, mouth2, nose, hair2] = layers.slice(-7);
+    const [left, right, browL, browR, mouth3, nose, hair3] = layers.slice(-7);
     layer(nose, "nose", { x: 200 + noseX, y: 370 + noseY });
-    layer(hair2, "hair-front");
-    hair2.setAttribute("data-cut", person.cut ?? person.hair);
+    layer(hair3, "hair-front");
+    hair3.setAttribute("data-cut", person.cut ?? person.hair);
     drawFeatures({ nose, ears: layers.slice(firstHead, firstHead + 2), person, create, layer });
     nose.setAttribute("transform", `translate(${noseX} ${noseY}) ${nose.getAttribute("transform")} scale(${noseWidth} 1)`);
-    const head = layer(create("g"), "head", { x: 200, y: 440 });
+    const headAnchor = { x: 200, y: 440 };
+    const head = layer(create("g"), "head", headAnchor);
     head.append(...layers.slice(firstHead));
     svg.append(head);
     const clip = create("clipPath", { id: `${id}-skin` });
@@ -6364,7 +6256,7 @@ var ProceduralCharacters = (() => {
     const creases = [fore, frown, squint, folds];
     for (const line of creases) {
       line.setAttribute("fill", "none");
-      line.setAttribute("stroke", classic.ink);
+      line.setAttribute("stroke", classic2.ink);
       line.setAttribute("stroke-width", "3");
       line.setAttribute("stroke-linecap", "round");
       line.setAttribute("opacity", "0");
@@ -6395,51 +6287,14 @@ var ProceduralCharacters = (() => {
       node.replaceWith(group);
       return group;
     }
-    const blush = create("radialGradient", { id: id + "-blush" });
-    blush.append(
-      create("stop", { offset: 0, "stop-color": "#bd483c" }),
-      create("stop", { offset: 1, "stop-color": "#bd483c", "stop-opacity": 0 })
-    );
-    svg.prepend(blush);
-    const eyes2 = [left, right].map((node, i) => {
-      const sign = i ? 1 : -1;
-      const base = eyeAnchors[i];
-      const dx = sign * spacing;
-      const dy = eyeY + sign * eyeSkew;
-      const anchor = { x: base.x + dx, y: base.y + dy };
-      const side = i ? "right" : "left";
-      const eye2 = replace(node, `eye-${side}`, anchor);
-      const cheek = layer(create("ellipse", {
-        cx: base.x + sign * 26 * eyeWidth + dx,
-        cy: 369 + dy,
-        rx: 43,
-        ry: 26,
-        fill: "url(#" + blush.id + ")"
-      }), `cheek-${side}`);
-      const lid = layer(create("g"), `lid-${side}`);
-      lid.setAttribute("transform", `translate(${anchor.x} ${anchor.y})`);
-      eye2.append(cheek, lid);
-      const lidClip = `${id}-lid-${i}`;
-      lid.innerHTML = `<clipPath id="${lidClip}"><path/></clipPath>
-      <path fill="#fff9ee"/><g clip-path="url(#${lidClip})"><g><circle r="13" fill="#50392d"/>
-      <circle r="8" fill="#211e20"/><circle cx="-4" cy="-4" r="3" fill="white"/></g></g>
-      <path fill="none" stroke="#382622" stroke-linecap="round" stroke-width="5"/>`;
-      const brow2 = i ? browR : browL;
-      const wrapper = layer(create("g"), `brow-${side}`, { x: anchor.x, y: 270 + dy });
-      brow2.before(wrapper);
-      wrapper.append(brow2);
-      const iris2 = layer(lid.querySelector("g").firstElementChild, `iris-${side}`);
-      if (person.irisColor) iris2.firstElementChild.setAttribute("fill", person.irisColor);
-      const browWidth = `translate(${base.x} 0) scale(${eyeWidth} 1) translate(${-base.x} 0)`;
-      return { anchor, base, dx, dy, sign, browWidth, cheek, wrapper, lid, iris: iris2, paths: lid.querySelectorAll("path") };
-    });
-    const lips = replace(mouth2, "mouth", { x: mouthAnchor.x, y: mouthAnchor.y + mouthY });
+    const eyes2 = addRigEyes({ svg, person, id, left, right, browL, browR, create, layer, replace });
+    const lips = replace(mouth3, "mouth", { x: mouthAnchor.x, y: mouthAnchor.y + mouthY });
     lips.setAttribute("transform", `translate(${mouthAnchor.x} ${mouthY}) scale(${mouthWidth} 1) translate(${-mouthAnchor.x} 0)`);
     const strokeNodes = [...svg.querySelectorAll("[stroke-width][stroke]:not([stroke='none'])")].map((node) => ({ node, width: Number(node.getAttribute("stroke-width")), ink: node.getAttribute("stroke") }));
-    const highlights = person.cut ? customHair({ hair: hair2, hairBack, person, create, layer }) : null;
+    const highlights = person.cut ? customHair({ hair: hair3, hairBack, person, headAnchor, create, layer }) : null;
     if (person.cut && hairBack.childElementCount) layer(hairBack, "hair-back");
-    const { moveJaw, applyStyle } = prepareGeometry({ skinShape, silhouette: silhouette2, nose, hair: hair2, person, id, create, layer, highlights });
-    const lightGlasses = addGlasses({ hair: hair2, surface: surface2, person, create, layer, anchors: eyes2.map((eye2) => eye2.anchor), eyeWidth });
+    const { moveJaw, applyStyle } = prepareGeometry({ skinShape, silhouette: silhouette2, nose, hair: hair3, person, id, create, layer, highlights });
+    const lightGlasses = addGlasses({ hair: hair3, surface: surface2, person, create, layer, anchors: eyes2.map((eye2) => eye2.anchor), eyeWidth });
     drawHat({ head, person, create, layer });
     const drawDetails = addDetails({ eyes: eyes2, lips, person, create, layer });
     const defs = create("defs");
@@ -6448,7 +6303,7 @@ var ProceduralCharacters = (() => {
       shadow,
       nose,
       eyes: eyes2,
-      hair: hair2,
+      hair: hair3,
       head,
       person,
       id,
@@ -6457,115 +6312,76 @@ var ProceduralCharacters = (() => {
       layer,
       mouth: { x: mouthAnchor.x, y: mouthAnchor.y + mouthY }
     });
-    const materials2 = addMaterials({ eyes: eyes2, hair: hair2, hairBack, surface: surface2, silhouette: silhouette2, neck, shirt, person, id, create, layer, defs });
+    const materials2 = addMaterials({ eyes: eyes2, hair: hair3, hairBack, surface: surface2, silhouette: silhouette2, neck, shirt, person, id, create, layer, defs });
     const contours2 = [...svg.querySelectorAll("[stroke]:not([stroke='none']):not([fill='none'])")].filter((node) => !node.closest('defs,[data-layer="glasses"]')).map((node) => ({ node, opacity: node.getAttribute("stroke-opacity") }));
-    const movableBack = ["long", "waves", "bob", "ponytail"].includes(person.cut ?? person.hair);
-    let style = classic;
-    let lastPose;
-    let lastBlink, lastPlaying;
-    let lastBreath;
-    function draw(pose, blink = 0, playing = false) {
-      lastPlaying = playing;
-      lastPose = pose;
-      lastBlink = blink;
-      const {
-        tilt = 0,
-        nod = 0,
-        lids = 0,
-        gaze = 0,
-        vertical = 0,
-        cheek = 0,
-        brow: brow2 = 0,
-        asym = 0,
-        worry = 0,
-        smile = 0,
-        open = 0
-      } = pose;
-      const [tx, ty, tz] = pose.target ?? [];
-      const aimX = pose.target ? clamp13((tx - 200) / ((tz - 110) * 385e-5), -100, 100) : gaze;
-      const aimY = pose.target ? clamp13((ty - 308) / ((tz - 110) * 265e-5), -100, 100) : vertical;
-      const headTransform = `translate(0 ${nod}) rotate(${tilt * 0.075} 200 440)`;
-      head.setAttribute("transform", headTransform);
-      const swing = movableBack ? pose.hairSwing?.[0] : 0;
-      const lag = swing ? " translate(0 200) skewX(" + -swing * 24 + ") translate(0 -200)" : "";
-      hairBack?.setAttribute("transform", headTransform + lag);
-      const breath = clamp13(pose.breath ?? 0, -3, 3);
-      if (breath !== lastBreath) {
-        if (breath) {
-          shirt.setAttribute("transform", `translate(0 ${breath})`);
-          neck.setAttribute("transform", `translate(0 ${breath * 0.35})`);
-        } else {
-          shirt.removeAttribute("transform");
-          neck.removeAttribute("transform");
-        }
-        lastBreath = breath;
-      }
-      for (const eye2 of eyes2) {
-        const { sign, base, dx, dy } = eye2;
-        const sideCheek = pose[sign < 0 ? "cheekL" : "cheekR"] ?? cheek;
-        const liftCheek = Math.max(0, sideCheek) + 0.35 * Math.max(0, pose[sign < 0 ? "cornerL" : "cornerR"] ?? 0);
-        const { cheekLift } = cheekAction(pose, sign);
-        const [upper2, lower2] = eyePaths(person, pose, style, sign, 30 * eyeWidth * style.eyes, aimY * 0.1, blink, cheekLift);
-        const outline = upper2 + " " + lower2;
-        eye2.paths[0].setAttribute("d", outline);
-        eye2.paths[1].setAttribute("d", outline);
-        eye2.paths[2].setAttribute("d", upper2);
-        eye2.iris.setAttribute("transform", `translate(${aimX * 0.14} ${aimY * 0.1 - 1.6}) scale(${style.eyes})`);
-        eye2.cheek.setAttribute("cy", 369 + dy - liftCheek * 0.055 - Math.max(0, smile) * 0.11 + open * 0.025);
-        eye2.cheek.setAttribute("opacity", clamp13((sideCheek * 4e-3 + (style.relief === "paint" ? 0 : 0.12 * style.light.power)) * style.blush, 0, 1));
-        const lift = brow2 * 0.2 + sign * asym * 0.14;
-        const squeeze = Math.max(0, -worry) * 0.075;
-        eye2.wrapper.setAttribute("transform", `translate(${dx - sign * squeeze} ${dy - lift}) rotate(${sign * worry * 0.2} ${base.x} 270) ${eye2.browWidth}`);
-      }
-      const jaw = clamp13(pose.jaw ?? open, 0, 100);
-      moveJaw(style.jaw * jawWidth, jaw);
-      fitBeard?.(style.mouth, pose);
-      drawDetails(pose, style, blink);
-      shading.draw(pose, blink, playing);
-      materials2.draw(pose, blink);
-      const foldShift = (noseY + mouthY) * 0.5 + jaw * 0.045 - smile * 0.04;
-      folds.setAttribute("transform", `translate(${200 + noseX * 0.5} ${foldShift}) scale(${(mouthWidth + noseWidth) * 0.5} 1) translate(-200 0)`);
-      const opacity = (value) => style.creases * clamp13(value / 100, 0, 0.8);
-      fore.setAttribute("opacity", opacity(brow2));
-      frown.setAttribute("opacity", opacity(-worry - Math.min(0, brow2) * 0.6));
-      squint.setAttribute("opacity", opacity(cheek * 0.7 + Math.max(0, -lids) * 0.4 + blink * 24));
-      folds.setAttribute("opacity", opacity(smile * 0.72 + cheek * 0.24));
-    }
-    draw.setStyle = (next) => {
-      style = next;
-      svg.dataset.outlines = style.outlines ? "on" : "off";
-      for (const { node, opacity } of contours2) {
-        if (!style.outlines) node.setAttribute("stroke-opacity", 0);
-        else if (opacity === null) node.removeAttribute("stroke-opacity");
-        else node.setAttribute("stroke-opacity", opacity);
-      }
-      for (const { node, width, ink: ink3 } of strokeNodes) {
-        if (Number.isFinite(width)) node.setAttribute("stroke-width", width * style.outline);
-        node.setAttribute("stroke", !style.outlines || style.ink === classic.ink ? ink3 : style.ink);
-      }
-      applyStyle(style);
-      for (const eye2 of eyes2) {
-        const amount2 = style.eyeDetail * style.light.power;
-        eye2.paths[2].setAttribute("stroke-width", (5 - 1.6 * amount2) * style.outline);
-        eye2.paths[2].setAttribute("stroke-opacity", 1 - 0.25 * amount2);
-      }
-      lightGlasses?.(style.light);
-      shading.setStyle(style);
-      materials2.setStyle(style);
-      grain.setAttribute("opacity", style.grain * 0.26);
-      svg.style.filter = style.saturation === 1 && style.contrast === 1 ? "" : `saturate(${style.saturation}) contrast(${style.contrast})`;
-      if (lastPose) draw(lastPose, lastBlink, lastPlaying);
-    };
-    draw.setStyle(style);
-    draw({});
-    return draw;
+    return rigUpdates({
+      person,
+      svg,
+      head,
+      headAnchor,
+      hairBack,
+      shirt,
+      neck,
+      eyes: eyes2,
+      creases: { fore, frown, squint, folds },
+      grain,
+      contours: contours2,
+      strokeNodes,
+      moveJaw,
+      applyStyle,
+      fitBeard,
+      drawDetails,
+      shading,
+      materials: materials2,
+      lightGlasses
+    });
   }
 
-  // studio/svg-target.js
+  // studio/render/post-guides.js
+  var { sclera: sclera2, iris: iris2, pupil: pupil2, brow: brow2, crease: crease2, fabric: fabric2, trim: trim2, upper: upper2, lower: lower2, mouth: mouth2, teeth: teeth2, hair: hair2, frame: frame2, hat: hat2, nostril: nostril2 } = ids;
+  function svgGuide(svg, side) {
+    const copy = svg.cloneNode(true);
+    copy.setAttribute("width", side);
+    copy.setAttribute("height", side);
+    copy.removeAttribute("style");
+    for (const node of copy.querySelectorAll("image,foreignObject,[data-layer=iris-fibers],[data-layer=hair-detail]"))
+      node.remove();
+    const paint = (selector, kind, line = false) => {
+      for (const node of copy.querySelectorAll(selector)) {
+        if (node.closest("defs,clipPath,mask")) continue;
+        node.style.cssText = "visibility:visible;opacity:1;stroke-opacity:1;fill-opacity:1;" + (line ? "fill:none;stroke:" : "stroke:none;fill:") + "rgb(0,0," + kind * 12 + ")";
+      }
+    };
+    const style = document.createElementNS(svg.namespaceURI, "style");
+    style.textContent = "svg{shape-rendering:crispEdges} path,rect,circle,ellipse,polygon{visibility:hidden} clipPath *,mask *{visibility:visible}";
+    copy.prepend(style);
+    paint('[data-layer="hair-back"] path,[data-layer="hair-back"]:is(path)', hair2);
+    paint('[data-layer="neck-skin"],[data-layer="skin"] path,[data-layer="skin"]:is(path)', ids.skin);
+    paint('[data-layer="shirt-fabric"]', fabric2);
+    paint('[data-layer="outfit-collar"] path:not([fill=none])', trim2);
+    paint('[data-layer="beard"] g[mask]>path:first-child,[data-layer="moustache"]', hair2);
+    paint('[data-layer^="brow-"] path:not([fill=none])', brow2);
+    paint('[data-layer^="lid-"]>path:not([data-layer]):not([fill=none])', sclera2);
+    paint('[data-layer^="iris-"]>circle:first-child', iris2);
+    paint('[data-layer^="iris-"]>circle:not(:first-child)', pupil2);
+    paint('[data-layer^="lid-"]>path[fill=none]:not([data-layer])', crease2, true);
+    paint('[data-layer="nostrils"]', nostril2);
+    paint('[data-layer="upper-lip"]', upper2);
+    paint('[data-layer="lower-lip"]', lower2);
+    paint('[data-layer="mouth-interior"]', mouth2);
+    paint('[data-layer="upper-teeth"]:not([opacity="0"])', teeth2);
+    paint('[data-layer="lip-seam"]:not([opacity="0"])', upper2, true);
+    paint('[data-layer="glasses"]>:is(ellipse,rect,path:not([opacity]))', frame2, true);
+    paint('[data-layer="hair-front"] path:not([fill=none])', hair2);
+    paint('[data-layer="headwear"] path:not([fill=none])', hat2);
+    return new XMLSerializer().serializeToString(copy);
+  }
+
+  // studio/render/svg/svg-target.js
   function svgTarget(host) {
     let last, rig, svg, style, variant, lighting;
     function draw({ person, pose }, {
-      hair: hair2 = true,
+      hair: hair3 = true,
       extras = true,
       beard = "auto",
       playing = false,
@@ -6575,19 +6391,19 @@ var ProceduralCharacters = (() => {
       fill,
       shadows
     } = {}) {
-      const key = [hair2, extras, beard].join("/");
+      const key = [hair3, extras, beard].join("/");
       if (last !== person || variant !== key) {
         const a = person.appearance;
         const visible = {
           ...a,
-          beard: beard === "auto" ? hair2 ? a.beard : null : beard === "none" ? null : beard,
+          beard: beard === "auto" ? hair3 ? a.beard : null : beard === "none" ? null : beard,
           hat: extras ? a.hat : null,
           glasses: extras ? a.glasses : null
         };
         host.replaceChildren();
         rig = makeRig(host, { ...person, appearance: visible });
         svg = host.querySelector("svg");
-        if (!hair2) {
+        if (!hair3) {
           for (const node of svg.querySelectorAll('[data-layer="hair-front"],[data-layer="hair-back"]'))
             node.setAttribute("display", "none");
         }
@@ -6618,10 +6434,58 @@ var ProceduralCharacters = (() => {
     return draw;
   }
 
-  // studio/sculpt-head.js
-  var clamp14 = (t) => Math.min(1, Math.max(0, t));
+  // studio/render/webgl/jaw-deformation.js
+  var clamp15 = (t) => Math.min(1, Math.max(0, t));
   function smooth4(t) {
-    const w = clamp14(t);
+    const w = clamp15(t);
+    return w * w * (3 - 2 * w);
+  }
+  function jawStart(x, seamY) {
+    return seamY - 21 - 19 * smooth4((Math.abs(x - 200) - 26) / 66);
+  }
+  function jawMotion(amount2, seamY) {
+    const angle = 0.17 * amount2, c = Math.cos(angle), s = Math.sin(angle);
+    const pivotY = 339, pivotZ = -26;
+    function transform([x, y, z], weight = 1) {
+      const dy = (c - 1) * (y - pivotY) + s * (z - pivotZ) + 5.4 * amount2;
+      const dz = (c - 1) * (z - pivotZ) - s * (y - pivotY) + 6.2 * amount2;
+      return [x, y + dy * weight, z + dz * weight];
+    }
+    function skin(p) {
+      const start = jawStart(p[0], seamY);
+      if (!amount2 || p[1] <= start) return p;
+      return transform(p, smooth4((p[1] - start) / (seamY + 27 - start)));
+    }
+    function depth(x, y, restDepth) {
+      const start = jawStart(x, seamY);
+      if (!amount2 || y <= start) return restDepth(x, y);
+      let hi = y, lo = Math.max(start, y - amount2 * 40);
+      let low = skin([x, lo, restDepth(x, lo)]);
+      let high = skin([x, hi, restDepth(x, hi)]);
+      if (low[1] >= y) return low[2];
+      if (high[1] <= y) return high[2];
+      for (let i = 0; i < 16; i++) {
+        const t = (y - low[1]) / (high[1] - low[1]);
+        const row = lo + t * (hi - lo);
+        const sample = skin([x, row, restDepth(x, row)]);
+        if (Math.abs(sample[1] - y) < 3e-3) return sample[2];
+        if (sample[1] < y) {
+          lo = row;
+          low = sample;
+        } else {
+          hi = row;
+          high = sample;
+        }
+      }
+      return low[2] + (high[2] - low[2]) * (y - low[1]) / (high[1] - low[1]);
+    }
+    return { transform, skin, depth, angle, pivotY, pivotZ };
+  }
+
+  // studio/render/webgl/sculpt-head.js
+  var clamp16 = (t) => Math.min(1, Math.max(0, t));
+  function smooth5(t) {
+    const w = clamp16(t);
     return w * w * (3 - 2 * w);
   }
   function bump(x, width) {
@@ -6647,30 +6511,12 @@ var ProceduralCharacters = (() => {
     [499, 27, 96, 72, 84],
     [502, 0, 86, 86, 86]
   ];
-  function jawStart(x, seamY) {
-    return seamY - 21 - 19 * smooth4((Math.abs(x - 200) - 26) / 66);
-  }
-  function jawMotion(amount2, seamY) {
-    const angle = 0.17 * amount2, c = Math.cos(angle), s = Math.sin(angle);
-    const pivotY = 339, pivotZ = -26;
-    function transform([x, y, z], weight = 1) {
-      const dy = (c - 1) * (y - pivotY) + s * (z - pivotZ) + 5.4 * amount2;
-      const dz = (c - 1) * (z - pivotZ) - s * (y - pivotY) + 6.2 * amount2;
-      return [x, y + dy * weight, z + dz * weight];
-    }
-    function skin(p) {
-      const start = jawStart(p[0], seamY);
-      if (!amount2 || p[1] <= start) return p;
-      return transform(p, smooth4((p[1] - start) / (seamY + 27 - start)));
-    }
-    return { transform, skin, angle, pivotY, pivotZ };
-  }
   var squaredWidth = skull.map(([y, w]) => [y, w * w]);
   function section(y, k, rows = skull) {
     let i = 0;
     while (i < rows.length - 2 && y > rows[i + 1][0]) i++;
     const a = rows[Math.max(0, i - 1)], b = rows[i], c = rows[i + 1], d = rows[Math.min(i + 2, rows.length - 1)];
-    const span = c[0] - b[0], t = clamp14((y - b[0]) / span);
+    const span = c[0] - b[0], t = clamp16((y - b[0]) / span);
     const m = span * (c[k] - a[k]) / (c[0] - a[0]), n = span * (d[k] - b[k]) / (d[0] - b[0]);
     return b[k] + t * (m + t * (3 * (c[k] - b[k]) - 2 * m - n + t * (2 * (b[k] - c[k]) + m + n)));
   }
@@ -6709,14 +6555,14 @@ var ProceduralCharacters = (() => {
       mouthY,
       mouthSpan
     } = anatomy;
-    const jaw = clamp14((pose.jaw ?? pose.open ?? 0) / 100);
+    const jaw = clamp16((pose.jaw ?? pose.open ?? 0) / 100);
     const smile = Math.max(-1, Math.min(1, (Number(pose.smile) || 0) / 100));
     const smileLift = Math.max(0, smile);
     const eyes2 = [-1, 1].map((sign) => ({ sign, x: 200 + sign * eyeHalfSpan, y: 310 + 1.25 * eyeY + sign * eyeSkew }));
     const eyeLine = (eyes2[0].y + eyes2[1].y) * 0.5;
     const nose = { x: 200 + noseX, y: 370 + noseY, width: noseWidth, length: noseLength };
     const mouthHalfWidth = mouthSpan * (eyeHalfSpan + eyeHalfWidth);
-    const mouth2 = {
+    const mouth3 = {
       x: 200,
       y: 427 + mouthY + faceLength * 0.31 + noseY * 0.32,
       scale: 2 * mouthHalfWidth / (70 * 1.04)
@@ -6724,18 +6570,18 @@ var ProceduralCharacters = (() => {
     const sideExpressions = [-1, 1].map((sign) => cheekAction(pose, sign));
     for (let i = 0; i < eyes2.length; i++) eyes2[i].cheekLift = sideExpressions[i].cheekLift;
     const height = 407 + faceLength;
-    const mandible = jawMotion(jaw, mouth2.y);
+    const mandible = jawMotion(jaw, mouth3.y);
     const rows = /* @__PURE__ */ new Map();
     function profile(y) {
       if (rows.has(y)) return rows.get(y);
-      const rest = y - faceLength * smooth4((y - 384) / (height - 289));
-      const lower2 = smooth4((rest - 346) / 110), chin = smooth4((rest - 441) / 56);
+      const rest = y - faceLength * smooth5((y - 384) / (height - 289));
+      const lower3 = smooth5((rest - 346) / 110), chin = smooth5((rest - 441) / 56);
       let radius = section(rest, 1);
-      if (rest > 433) radius += smooth4((rest - 433) / 42) * (Math.sqrt(Math.max(0, section(rest, 1, squaredWidth))) - radius);
-      const width = radius * skullWidth * (1 + (jawWidth - 1) * lower2 + chin * (chinScale - 1) + fat * 0.15 * lower2 + cheekWidth * bump(rest - 365, 58) + templeWidth * bump(rest - 278, 46) + jawAngle * bump(rest - 397, 60) - jawShape * 0.022 * bump(rest - 452, 39) + jawSoftness * smooth4((rest - 353) / 97) + 0.025 * delicate * bump(rest - 360, 45));
+      if (rest > 433) radius += smooth5((rest - 433) / 42) * (Math.sqrt(Math.max(0, section(rest, 1, squaredWidth))) - radius);
+      const width = radius * skullWidth * (1 + (jawWidth - 1) * lower3 + chin * (chinScale - 1) + fat * 0.15 * lower3 + cheekWidth * bump(rest - 365, 58) + templeWidth * bump(rest - 278, 46) + jawAngle * bump(rest - 397, 60) - jawShape * 0.022 * bump(rest - 452, 39) + jawSoftness * smooth5((rest - 353) / 97) + 0.025 * delicate * bump(rest - 360, 45));
       const front = section(rest, 2) + midfaceProjection * bump(rest - 354, 66) + chinProjection * bump(rest - 486, 23);
       const back = section(rest, 3) * (1 + occiputShape * bump(rest - 232, 92));
-      const out = { width, center: 200 + cant * lower2, front, back, side: section(rest, 4) };
+      const out = { width, center: 200 + cant * lower3, front, back, side: section(rest, 4) };
       if (rows.size >= 4096) rows.clear();
       rows.set(y, out);
       return out;
@@ -6760,11 +6606,11 @@ var ProceduralCharacters = (() => {
       const temple = -7 * bump(dx - 49, 19) * bump(dy + 35, 47);
       const a = (x - nose.x) / nose.width, b = (y - nose.y) / nose.length;
       const bridgeWidth = bridgeSpan + 3.6 * bump(b + 3, 28);
-      const bridge = 0.89 * bridgeHeight * noseProjection * bump(a, bridgeWidth) * bump(b + 21, 41) * (0.63 + 0.37 * smooth4((sagittalY + 5) / 26));
+      const bridge = 0.89 * bridgeHeight * noseProjection * bump(a, bridgeWidth) * bump(b + 21, 41) * (0.63 + 0.37 * smooth5((sagittalY + 5) / 26));
       const tip = (21 + 5 * noseSize) * nose.length * noseProjection * bump(a, 21 + 2 * fat) * bump(b - 1, 17.9);
       const wings = 12.8 * (bump(a - 20, 12) + bump(a + 20, 12)) * bump(b - 9, 13) - 1.5 * bump(Math.abs(a) - 31, 7) * bump(b - 11, 14);
       const columella = 6 * bump(a, 9.5) * bump(b - 15, 11) - 4 * bump(Math.abs(a) - 12, 5.5) * bump(b - 15, 5);
-      const mx = x - mouth2.x, my = y - mouth2.y;
+      const mx = x - mouth3.x, my = y - mouth3.y;
       const muzzle = 11.8 * bump(mx, 65) * bump(my + 6, 38) - 1.2 * bump(mx, 26) * bump(my + 33, 9);
       const philtrum = (0.85 * bump(Math.abs(mx) - 6.3, 5.3) - 0.69 * bump(mx, 6)) * bump(my + 22, 13);
       const chin = (11 - 3 * delicate) * bump(mx, 43) * bump(my - 45 - faceLength * 0.4, 23) - 3 * bump(mx, 32) * bump(my - 23, 11);
@@ -6774,12 +6620,12 @@ var ProceduralCharacters = (() => {
       const creases = -1.1 * smileLift * bump(dx - 39, 11) * (bump(dy - 0.32 * (dx - 31), 2.3) + bump(dy + 0.24 * (dx - 31) + 3, 2.1));
       const lowerLid = -0.96 * bump(dx + 4, 26) * bump(dy - 21 + 9e-3 * dx * dx + 5 * smileLift, 4.7);
       const corner = -2.2 * smileLift * bump(Math.abs(mx) - mouthHalfWidth, 8) * bump(my + smileLift * 14, 9);
-      const cornerLift = (expression.corner >= 0 ? 4.2 * expression.corner : 2.5 * expression.corner) * bump(mx - eye2.sign * 35 * mouth2.scale / 1.32, 16) * bump(my + 3, 18);
-      const bilateral = (midface + orbit + cheek + cheekRaise - cheekLower + temple + creases + lowerLid + cornerLift) * smooth4(Math.abs(mx) / 30);
+      const cornerLift = (expression.corner >= 0 ? 4.2 * expression.corner : 2.5 * expression.corner) * bump(mx - eye2.sign * 35 * mouth3.scale / 1.32, 16) * bump(my + 3, 18);
+      const bilateral = (midface + orbit + cheek + cheekRaise - cheekLower + temple + creases + lowerLid + cornerLift) * smooth5(Math.abs(mx) / 30);
       return bilateral + glabella + radix + bridge + tip + wings + columella + muzzle + philtrum + chin + fold + furrow + corner;
     }
     function frontZ(row, x, y, c) {
-      return row.side + (row.front - row.side) * Math.pow(c, 0.78) + relief(x, y) * smooth4(c * 1.6) * smooth4(row.width / 40);
+      return row.side + (row.front - row.side) * Math.pow(c, 0.78) + relief(x, y) * smooth5(c * 1.6) * smooth5(row.width / 40);
     }
     function point(u, v) {
       const y = 95 + v * height, row = profile(y);
@@ -6793,33 +6639,11 @@ var ProceduralCharacters = (() => {
       const s = (x - row.center) / Math.max(row.width, 1e-3);
       return frontZ(row, x, y, Math.sqrt(Math.max(0, 1 - s * s)));
     }
-    function depth(x, y) {
-      const start = jawStart(x, mouth2.y);
-      if (!jaw || y <= start) return restDepth(x, y);
-      let hi = y, lo = Math.max(start, y - jaw * 40);
-      let low = mandible.skin([x, lo, restDepth(x, lo)]);
-      let high = mandible.skin([x, hi, restDepth(x, hi)]);
-      if (low[1] >= y) return low[2];
-      if (high[1] <= y) return high[2];
-      for (let i = 0; i < 16; i++) {
-        const t = (y - low[1]) / (high[1] - low[1]);
-        const row = lo + t * (hi - lo);
-        const sample = mandible.skin([x, row, restDepth(x, row)]);
-        if (Math.abs(sample[1] - y) < 3e-3) return sample[2];
-        if (sample[1] < y) {
-          lo = row;
-          low = sample;
-        } else {
-          hi = row;
-          high = sample;
-        }
-      }
-      return low[2] + (high[2] - low[2]) * (y - low[1]) / (high[1] - low[1]);
-    }
+    const depth = (x, y) => mandible.depth(x, y, restDepth);
     let cachedRestLandmarks;
     function makeRestLandmarks() {
       const restHead = makeHead(person, {});
-      const { nose: nose2, mouth: mouth3, eyes: eyes3, profile: profile2, depth: depth2 } = restHead;
+      const { nose: nose2, mouth: mouth4, eyes: eyes3, profile: profile2, depth: depth2 } = restHead;
       const eyeY2 = (eyes3[0].y + eyes3[1].y) * 0.5;
       const bottom = restHead.point(0.5, 1);
       function peak(start, end, score) {
@@ -6837,7 +6661,7 @@ var ProceduralCharacters = (() => {
       const root = peak(eyeY2 - 15, eyeY2 + 18, (y) => -ridge(y));
       const tip = peak(nose2.y - 15 * nose2.length, nose2.y + 12 * nose2.length, ridge);
       const base = nose2.y + 22 * nose2.length;
-      const chin = peak(mouth3.y + 24, bottom[1], (y) => depth2(profile2(y).center, y));
+      const chin = peak(mouth4.y + 24, bottom[1], (y) => depth2(profile2(y).center, y));
       function extent(start, end) {
         function side(sign) {
           const y = peak(start, end, (h) => profile2(h).width + sign * profile2(h).center);
@@ -6853,7 +6677,7 @@ var ProceduralCharacters = (() => {
         chinFront: [profile2(chin).center, chin, depth2(profile2(chin).center, chin)],
         chinBottom: bottom,
         cheekExtrema: extent(eyeY2 + 12, base),
-        jawExtrema: extent(mouth3.y, chin)
+        jawExtrema: extent(mouth4.y, chin)
       };
     }
     return {
@@ -6863,7 +6687,7 @@ var ProceduralCharacters = (() => {
       jaw: mandible,
       eyes: eyes2,
       nose,
-      mouth: mouth2,
+      mouth: mouth3,
       profile,
       get restLandmarks() {
         return cachedRestLandmarks ??= makeRestLandmarks();
@@ -6871,11 +6695,403 @@ var ProceduralCharacters = (() => {
     };
   }
 
-  // studio/sculpt-features.js
-  var clamp15 = (x, a, b) => Math.max(a, Math.min(x, b));
-  var exp = (x) => Math.exp(-x * x);
+  // studio/render/webgl/camera-projection.js
+  function cameraParameters(crop = 0, distance = 2900) {
+    const d = Number.isFinite(distance) ? Math.min(4200, Math.max(1200, distance)) : 2900;
+    const halfFrame = (370 - 145 * crop) * (1 - 110 / 1700) / (1 - 110 / d);
+    return [390 - 78 * crop, halfFrame, d];
+  }
+
+  // studio/render/webgl/eye-geometry.js
+  var clamp17 = (x, a, b) => Math.max(a, Math.min(x, b));
+  var smooth6 = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+  function headAngles(view, pose) {
+    return [
+      clamp17((view.yaw ?? 0) + (pose.followYaw ?? 0), -90, 90),
+      clamp17((view.pitch ?? 0) + (pose.followPitch ?? 0), -18, 18),
+      (view.roll ?? 0) - (pose.tilt ?? 0) * 0.075
+    ];
+  }
+  function aim(head, anchor, center, radius, pose) {
+    const z = pose.target?.[2] ?? 2900;
+    const targetX = pose.target?.[0] ?? 200 + clamp17(pose.gaze ?? 0, -100, 100) * 385e-5 * (z - 110);
+    const targetY = pose.target?.[1] ?? (head.eyes[0].y + head.eyes[1].y) * 0.5 - 1.6 + clamp17(pose.vertical ?? 0, -100, 100) * 265e-5 * (z - 110);
+    const slopeX = (targetX - anchor.x) / (z - center[2]);
+    const slopeY = (targetY - center[1]) / (z - center[2]);
+    const offset = anchor.x - center[0];
+    const a = 1 + slopeX * slopeX + slopeY * slopeY, b = offset * slopeX;
+    const advance = (Math.sqrt(b * b + a * (radius * radius - offset * offset)) - b) / a;
+    return [slopeX * advance, slopeY * advance - 1.6];
+  }
+  function orbitFrame(head, anchor, person, pose = {}) {
+    const { x: cx, y: cy, sign } = anchor;
+    const { eyeWidth } = person.anatomy ?? person.identity;
+    const width = person.anatomy?.eyeHalfWidth ?? (27.78 + 0.38 * (Math.abs(cx - 200) - 59)) * (1 + 0.61 * (eyeWidth - 1));
+    const blink = clamp17(pose.blink ?? 0, 0, 1);
+    const slope = lidSlope(person, sign);
+    const inner = head.depth(cx - sign * width, cy + 1.6 + slope);
+    const outer = head.depth(cx + sign * width, cy + 1.6 - slope);
+    const radius = width * 1.49;
+    const nasal = clamp17((inner - outer) * 0.54, 1, 9);
+    const center = [cx - sign * nasal, cy - 1.6, head.depth(cx, cy) + 13.4 - Math.sqrt(radius * radius - nasal * nasal)];
+    const offset = aim(head, anchor, center, radius, pose);
+    const follow = offset[1] + 1.6;
+    function sphere(x, y, skin = head.depth(x, y)) {
+      const arc = Math.sqrt(Math.max(0, radius * radius - (x - center[0]) ** 2 - (y - center[1]) ** 2));
+      const socket = skin + 0.48;
+      const dz = center[2] + arc - socket;
+      const edge = smooth6((Math.abs(x - cx) / width - 0.76) / 0.24);
+      const d2 = (x - cx - offset[0]) ** 2 + (y - cy - offset[1]) ** 2;
+      const cap = 0.94 * Math.max(0, 1 - d2 / 218) ** 2;
+      return socket + (1 - edge) * (0.5 * (dz + Math.sqrt(dz * dz + 0.85)) + cap);
+    }
+    const bounds2 = lidBounds(person, pose, sign, cy, follow, blink, anchor.cheekLift ?? 0);
+    return { center, radius, width, sphere, bounds: bounds2, blink, offset };
+  }
+
+  // studio/render/webgl/sculpt-eyes.js
+  var clamp18 = (x, a, b) => Math.max(a, Math.min(x, b));
   var pi = Math.PI;
+  var mix = (a, b, t) => a + (b - a) * t;
+  var smooth7 = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+  var bell2 = (t) => Math.exp(-t * t);
+  function eye(mesh, head, anchor, person, pose, orbit) {
+    const { x: cx, y: cy, sign } = anchor;
+    const { phase } = person.identity;
+    const { width, sphere, bounds: bounds2, blink, offset, radius } = orbit;
+    const delicate = person.gender === "female" ? 1 : 0;
+    const worry = (pose.worry ?? 0) / 100, asym = (pose.asym ?? 0) / 100;
+    const xAt = (t) => cx + sign * t * width;
+    function ball(u, v) {
+      const t = u * 2 - 1, x = xAt(t);
+      const [upper3, lower3] = bounds2(t);
+      const y = mix(upper3, lower3, v);
+      return [x, y, sphere(x, y)];
+    }
+    if (blink < closedBlink) {
+      let disc = function(name, x0, y0, r, lift2) {
+        const nx = name === "wet" ? 0 : offset[0] / radius;
+        const ny = name === "wet" ? 0 : (offset[1] + 1.6) / radius;
+        const rx = r * Math.sqrt(1 - nx * nx);
+        const ry = r * Math.sqrt((1 - nx * nx - ny * ny) / (1 - nx * nx));
+        const skew = -r * r * nx * ny / rx;
+        function interval(t) {
+          const x = x0 + rx * t, y = y0 + skew * t;
+          const [upper3, lower3] = bounds2(clamp18((x - cx) * sign / width, -1, 1));
+          const half = ry * Math.sqrt(Math.max(0, 1 - t * t));
+          return [x, Math.max(y - half, upper3), Math.min(y + half, lower3)];
+        }
+        const visible = (t) => {
+          const [, lo, hi] = interval(t);
+          return hi > lo;
+        };
+        let middle = 0;
+        if (!visible(0)) {
+          while (middle < 16 && !visible(middle / 8 - 1)) middle++;
+          if (middle === 16) return;
+          middle = middle / 8 - 1;
+        }
+        function limit(end) {
+          let start = middle;
+          for (let i = 0; i < 12; i++) {
+            const t = (start + end) * 0.5;
+            if (visible(t)) start = t;
+            else end = t;
+          }
+          return start;
+        }
+        const left = limit(-1), right = limit(1);
+        mesh.grid(name, 32, 8, (u, v) => {
+          const t = mix(left, right, 0.5 - 0.5 * Math.cos(pi * u));
+          const [x, lo, hi] = interval(t);
+          const y = mix(lo, hi, v);
+          return [x, y, sphere(x, y) + lift2];
+        });
+      };
+      mesh.grid("sclera", 48, 12, ball);
+      const gx = cx + offset[0], gy = cy + offset[1];
+      disc("iris", gx, gy, 12.4, 0.22);
+      disc("pupil", gx, gy, 6.1, 0.42);
+      const [a, b] = bounds2(-0.875);
+      disc("wet", xAt(-0.875), mix(a, b, 0.58), 3.35, 0.27);
+    }
+    for (const side of [-1, 1]) {
+      let lid = function(u, v) {
+        const t = 2 * u - 1;
+        const shape = Math.sqrt(Math.max(0, 1 - t * t));
+        const x0 = xAt(t);
+        const seam = bounds2(t)[top ? 0 : 1];
+        const x = x0 + sign * t * v * 4.5;
+        const y = seam + side * v * (5 + (top ? 17 + 9 * blink : 21) * shape);
+        const skin = head.depth(x, y);
+        const near = sphere(x, y, skin) + 0.055 + smooth7(v * 16) * (0.59 + 0.33 * shape);
+        const roll = (top ? 1.32 : 0.58) * bell2((v - 0.18) / 0.21) * smooth7(v / 0.13);
+        const groove = (top ? 0.91 : 0.21) * bell2((v - 0.49) / 0.12) * (1 - blink * 0.7) * smooth7(v / 0.18);
+        const contour = mix(near, skin - 0.21, smooth7((v - 0.08) / 0.86)) + shape * (roll - groove);
+        return [x, y, mix(contour, skin - 0.21, smooth7((Math.abs(t) - 0.91) / 0.09) * smooth7(v * 4))];
+      };
+      const top = side < 0;
+      mesh.grid("skin", 48, 16, lid);
+      if (!top) continue;
+      mesh.grid("crease", 48, 2, (u, v) => {
+        const [x, y, z] = lid(u, 0.49 + 0.027 * v * Math.sin(pi * u) * (1 - 0.8 * blink));
+        return [x, y, z + 0.13];
+      });
+      const lashes = delicate ? 20 : 14;
+      for (let i = 0; i < lashes; i++) {
+        const t = 0.16 + 0.81 * i / lashes;
+        const size3 = (delicate ? 5.8 : 3.1) * (0.68 + 0.3 * Math.sin(i * 1.7 + phase) + 0.44 * t);
+        mesh.grid("brow", 2, 4, (u, v) => {
+          const [x, y, z] = lid(t + 0.012 * u * (1 - v), 0.04);
+          return [x + sign * size3 * t * v, y + size3 * v * (blink - 0.74 * v), z + size3 * v];
+        });
+      }
+      mesh.grid("crease", 48, 3, (u, v) => {
+        const [x, y, z] = lid(u, v * 0.079 * Math.sin(pi * u) ** 0.55 * (0.76 + 0.4 * u) * (1 - 0.28 * blink));
+        return [x, y, z + 0.17];
+      });
+    }
+    const lift = (pose.brow ?? 0) * 0.2 + sign * asym * 13;
+    mesh.grid("brow", 40, 7, (u, v) => {
+      const t = 2 * u - 1;
+      const x = cx + sign * (t * (width + 12) + 2 + Math.min(0, worry) * 7 * (1 - u));
+      const taper = (0.64 + 0.36 * smooth7(u / 0.15)) * (1 - smooth7((u - 0.41) / 0.59));
+      const hairline = 0.9 + 0.07 * Math.sin(37 * u + phase) + 0.055 * Math.cos(73 * u + sign);
+      const thickness = (12.1 - 2.7 * delicate + 1.6 * Math.cos(phase * 2 * pi)) * taper * hairline;
+      const arch = (6 + 4 * delicate + Math.cos(phase * 2 * pi) * 3) * Math.sin(u * 2.7);
+      const y = cy - 28 - delicate * 3 - arch + 7 * t * t + 12 * worry * t - lift + (v - 0.5) * thickness;
+      return [x, y, head.depth(x, y) + 0.52 + 0.87 * taper * Math.sin(pi * v)];
+    });
+  }
+  function addEyes(mesh, head, person, pose = {}, orbits = head.eyes.map((anchor) => orbitFrame(head, anchor, person, pose))) {
+    for (const [index, anchor] of head.eyes.entries()) eye(mesh, head, anchor, person, pose, orbits[index]);
+  }
+
+  // studio/render/webgl/lip-contours.js
+  var clamp19 = (x, a, b) => Math.max(a, Math.min(x, b));
+  var exp = (x) => Math.exp(-x * x);
+  var pi2 = Math.PI;
   var LIP_SEGMENTS = 48;
+  function lipContours(head, person, pose) {
+    const { mouth: mouth3 } = head;
+    const lip = mouthLandmarks(pose, { mouth: 1.04 });
+    const half = lip.half * mouth3.scale;
+    const offset = mouth3.y - 436;
+    const fullness = 0.87 + 0.16 * Math.sin(person.identity.phase * 2 * pi2) + (person.gender === "female" ? 0.23 : 0);
+    const spread = clamp19((pose.spread ?? 0) / 100, 0, 1);
+    const smile = clamp19((pose.smile ?? 0) / 100, 0, 1);
+    const tension = clamp19((pose.tension ?? 0) / 100, 0, 1);
+    const stretch = 1 - 0.12 * spread - 0.085 * smile - 0.18 * tension;
+    const puff = fullness * stretch * (1 - 0.28 * lip.closure) * (1 + 0.18 * lip.rounding);
+    const open = clamp19(lip.gap / 42, 0, 1);
+    const show = clamp19((pose.teeth ?? 100) / 100, 0, 1);
+    const raise = 7.6 * smile * show * clamp19(lip.gap / 16, 0, 1) * (1 - lip.biteAmount) * (1 - lip.rounding) * (1 - lip.closure);
+    const noseBase = head.nose.y + 20 * head.nose.length;
+    const chin = head.point(0.5, 1)[1];
+    function bounds2(u) {
+      const t = 2 * u - 1, r = Math.abs(t), w = Math.max(0, 1 - t * t);
+      const x = mouth3.x + t * half;
+      const corner = t < 0 ? lip.left : lip.right;
+      const shape = w ** (0.82 - 0.23 * lip.rounding);
+      const bow = (0.85 * exp(t / 0.18) - 0.59 * exp((r - 0.31) / 0.17)) * (1 - 0.36 * open);
+      const rawTop = offset + corner + (lip.upperMid - corner) * shape + bow * w;
+      const rawBottom = rawTop + lip.gap * w ** (0.72 - 0.18 * lip.rounding);
+      const lobe = exp((r - 0.29) / 0.22);
+      const upper3 = (7.1 + 2.6 * lobe + 1.25 * open) * puff * w ** 0.71;
+      const lower3 = (9.9 + 1.7 * open) * puff * w ** 0.68;
+      const top = Math.max(rawTop - raise * w, noseBase + upper3 + 2 - 14 * r * r);
+      const bottom = lip.gap === 0 ? top : Math.max(top, Math.min(rawBottom, chin - lower3 - 9));
+      return { x, top, bottom, w, r, upper: upper3, lower: lower3 };
+    }
+    function rim(b, sign) {
+      const gap = b.bottom - b.top;
+      const part = clamp19(gap / 8, 0, 1);
+      const projection = (3.9 + lip.rounding * 5.2 + 0.65 * open) * stretch;
+      const tuck = sign > 0 ? part * (0.6 + lip.biteAmount * 2.35) : 0;
+      return 0.25 + Math.sqrt(b.w) * (projection - tuck);
+    }
+    function surface2(u, v, sign) {
+      const b = bounds2(u);
+      const lower3 = sign > 0;
+      const edge = lower3 ? b.bottom : b.top;
+      const height = lower3 ? b.lower : b.upper;
+      const travel = v * (0.28 + v * (1.44 - 0.72 * v));
+      const y = edge + sign * height * travel;
+      const fall = 1 - v * v * (3 - 2 * v);
+      const arc = 6.75 * v * (1 - v) ** 2;
+      const roll = (lower3 ? 3.7 : 3.05) * Math.sqrt(puff * b.w) * (1 + 0.24 * open);
+      const z = head.depth(b.x, y) + 0.25 + (rim(b, sign) - 0.25) * fall + roll * arc;
+      return [b.x, y, z];
+    }
+    return { half, lip, offset, bounds: bounds2, rim, surface: surface2 };
+  }
+
+  // studio/render/webgl/sculpt-mesh.js
+  function meshBuffer() {
+    let vertices = new Float32Array(7 * 4e4), indices = new Uint32Array(24e4);
+    let weights;
+    let length = 0, count = 0;
+    function grid(name, columns, rows, position) {
+      const material = materials.indexOf(name);
+      if (material < 0) throw new Error("Missing material " + name);
+      const start = length, stride = columns + 1;
+      const required = 7 * (start + stride * (rows + 1));
+      if (required > vertices.length) {
+        const next = new Float32Array(Math.max(vertices.length * 2, required));
+        next.set(vertices);
+        vertices = next;
+      }
+      const strands = name === "hair";
+      if (strands && (!weights || weights.length < required / 7)) {
+        const next = new Float32Array(vertices.length / 7);
+        if (weights) next.set(weights);
+        weights = next;
+      }
+      const cells = count + 6 * columns * rows;
+      if (cells > indices.length) {
+        const next = new Uint32Array(Math.max(indices.length * 2, cells));
+        next.set(indices);
+        indices = next;
+      }
+      for (let j = 0; j <= rows; j++) for (let i = 0; i <= columns; i++) {
+        const p = position(i / columns, j / rows), offset = 7 * length++;
+        vertices[offset] = p[0];
+        vertices[offset + 1] = p[1];
+        vertices[offset + 2] = p[2];
+        vertices[offset + 6] = material;
+        if (strands) weights[length - 1] = p[3] ?? 0;
+        if (i && j) {
+          const d = length - 1, a = d - stride - 1;
+          indices[count++] = a;
+          indices[count++] = a + 1;
+          indices[count++] = d;
+          indices[count++] = a;
+          indices[count++] = d;
+          indices[count++] = d - 1;
+        }
+      }
+      const v = vertices;
+      for (let j = 0; j <= rows; j++) {
+        const first = 7 * (start + j * stride), last = first + 7 * columns;
+        const wrap = Math.abs(v[first] - v[last]) + Math.abs(v[first + 1] - v[last + 1]) + Math.abs(v[first + 2] - v[last + 2]) < 1e-3;
+        for (let i = 0; i <= columns; i++) {
+          const k = first + i * 7;
+          let l = i ? k - 7 : wrap ? last - 7 : k, r = i < columns ? k + 7 : wrap ? first + 7 : k;
+          const t = j ? k - stride * 7 : k, b = j < rows ? k + stride * 7 : k;
+          if ((j === 0 || j === rows) && Math.abs(v[l] - v[r]) + Math.abs(v[l + 1] - v[r + 1]) + Math.abs(v[l + 2] - v[r + 2]) < 1e-3) {
+            l += j === 0 ? stride * 7 : -stride * 7;
+            r += j === 0 ? stride * 7 : -stride * 7;
+          }
+          const ax = v[r] - v[l], ay = v[r + 1] - v[l + 1], az = v[r + 2] - v[l + 2];
+          const bx = v[b] - v[t], by = v[b + 1] - v[t + 1], bz = v[b + 2] - v[t + 2];
+          const x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
+          const norm = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+          v[k + 3] = x * norm;
+          v[k + 4] = y * norm;
+          v[k + 5] = z * norm;
+        }
+      }
+    }
+    return {
+      grid,
+      clear() {
+        length = 0;
+        count = 0;
+      },
+      get vertices() {
+        return vertices.subarray(0, length * 7);
+      },
+      get flexibility() {
+        return weights?.subarray(0, length);
+      },
+      get indices() {
+        return indices.subarray(0, count);
+      }
+    };
+  }
+  function oval(mesh, name, center, radii, steps = 20) {
+    mesh.grid(name, steps, Math.ceil(steps * 0.6), (u, v) => {
+      const a = 2 * Math.PI * u, angle = Math.PI * v;
+      return [
+        center[0] + radii[0] * Math.sin(angle) * Math.sin(a),
+        center[1] - radii[1] * Math.cos(angle),
+        center[2] + radii[2] * Math.sin(angle) * Math.cos(a)
+      ];
+    });
+  }
+  function skinSurface(columns = 176, rows = 128) {
+    const mesh = meshBuffer(), stride = columns + 1;
+    let vertices, analytic;
+    const left = new Uint16Array(rows + 1), right = new Uint16Array(rows + 1);
+    function cell(j, x) {
+      let a = left[j], b = right[j];
+      const start = j * stride;
+      while (b - a > 1) {
+        const i = a + b >> 1;
+        if (vertices[(start + i) * 7] < x) a = i;
+        else b = i;
+      }
+      return (start + a) * 7;
+    }
+    function triangle(x, y, a, b, c) {
+      const v = vertices;
+      const bx = v[b] - v[a], by = v[b + 1] - v[a + 1];
+      const cx = v[c] - v[a], cy = v[c + 1] - v[a + 1];
+      const det = bx * cy - cx * by;
+      if (det < 1e-8) return;
+      const dx = x - v[a], dy = y - v[a + 1];
+      const u = (dx * cy - dy * cx) / det, w = (dy * bx - dx * by) / det;
+      if (u >= -1e-6 && w >= -1e-6 && u + w <= 1.000001)
+        return v[a + 2] + u * (v[b + 2] - v[a + 2]) + w * (v[c + 2] - v[a + 2]);
+    }
+    function depth(x, y) {
+      const v = vertices;
+      let low = 0, high = rows;
+      while (high - low > 1) {
+        const j = low + high >> 1, k = cell(j, x);
+        const t = Math.max(0, Math.min(1, (x - v[k]) / (v[k + 7] - v[k])));
+        if (v[k + 1] + t * (v[k + 8] - v[k + 1]) < y) low = j;
+        else high = j;
+      }
+      const z = stripDepth(low, x, y);
+      if (z !== void 0) return z;
+      for (let d = 1; d <= 3; d++) {
+        const near = stripDepth(low - d, x, y) ?? stripDepth(low + d, x, y);
+        if (near !== void 0) return near;
+      }
+      return analytic(x, y);
+    }
+    function stripDepth(j, x, y) {
+      if (j < 0 || j >= rows) return;
+      const first = cell(j, x), last = cell(j + 1, x) - stride * 7;
+      for (let a = Math.min(first, last); a <= Math.max(first, last); a += 7) {
+        const c = a + stride * 7, d = c + 7;
+        const z = triangle(x, y, a, a + 7, d) ?? triangle(x, y, a, d, c);
+        if (z !== void 0) return z;
+      }
+    }
+    function rebuild(head) {
+      analytic = head.depth;
+      mesh.clear();
+      mesh.grid("skin", columns, rows, head.point);
+      vertices = mesh.vertices;
+      mesh.skinGrid = [stride, vertices[1], vertices[7 * stride + 1] - vertices[1]];
+      for (let j = 0; j <= rows; j++) {
+        let a = columns >> 1, b = a;
+        const offset = j * stride;
+        while (a > 0 && vertices[(offset + a - 1) * 7] < vertices[(offset + a) * 7]) a--;
+        while (b < columns && vertices[(offset + b + 1) * 7] > vertices[(offset + b) * 7]) b++;
+        left[j] = a;
+        right[j] = b;
+      }
+    }
+    return { mesh, depth, rebuild };
+  }
+
+  // studio/render/webgl/sculpt-features.js
+  var clamp20 = (x, a, b) => Math.max(a, Math.min(x, b));
+  var exp2 = (x) => Math.exp(-x * x);
+  var pi3 = Math.PI;
   function ear(mesh, head, side) {
     const y0 = head.eyes[side === 1 ? 1 : 0].y + 22;
     const edge = head.profile(y0);
@@ -6885,99 +7101,46 @@ var ProceduralCharacters = (() => {
       return [x0 + side * (x * 0.76 + z * 0.65 - y * 0.12), y0 + y, z0 + z * 0.76 - x * 0.65];
     }
     mesh.grid("skin", 44, 32, (u, v) => {
-      const a = 2 * pi * u, r = Math.sin(pi * v);
+      const a = 2 * pi3 * u, r = Math.sin(pi3 * v);
       const y = 43 * r * Math.cos(a);
       const x = (23 - y * 0.12) * r * Math.sin(a);
-      const k = Math.cos(pi * v);
-      const ridge = 7 * exp((r - 0.83) / 0.11) + 4 * exp((r - 0.5) / 0.14) * exp((y + 11) / 30);
-      const relief = k > 0 ? ridge - 9 * exp((x + 4) / 11) * exp(y / 21) + 4 * exp((y - 28) / 12) : 0;
+      const k = Math.cos(pi3 * v);
+      const ridge = 7 * exp2((r - 0.83) / 0.11) + 4 * exp2((r - 0.5) / 0.14) * exp2((y + 11) / 30);
+      const relief = k > 0 ? ridge - 9 * exp2((x + 4) / 11) * exp2(y / 21) + 4 * exp2((y - 28) / 12) : 0;
       return local(x, y, k * 11 + relief);
     });
     oval(mesh, "skin", local(-7, 5, 10), [5, 9, 5], 12);
   }
-  function lipContours(head, person, pose) {
-    const { mouth: mouth2 } = head;
-    const lip = mouthLandmarks(pose, { mouth: 1.04 });
-    const half = lip.half * mouth2.scale;
-    const offset = mouth2.y - 436;
-    const fullness = 0.87 + 0.16 * Math.sin(person.identity.phase * 2 * pi) + (person.gender === "female" ? 0.23 : 0);
-    const spread = clamp15((pose.spread ?? 0) / 100, 0, 1);
-    const smile = clamp15((pose.smile ?? 0) / 100, 0, 1);
-    const tension = clamp15((pose.tension ?? 0) / 100, 0, 1);
-    const stretch = 1 - 0.12 * spread - 0.085 * smile - 0.18 * tension;
-    const puff = fullness * stretch * (1 - 0.28 * lip.closure) * (1 + 0.18 * lip.rounding);
-    const open = clamp15(lip.gap / 42, 0, 1);
-    const show = clamp15((pose.teeth ?? 100) / 100, 0, 1);
-    const raise = 7.6 * smile * show * clamp15(lip.gap / 16, 0, 1) * (1 - lip.biteAmount) * (1 - lip.rounding) * (1 - lip.closure);
-    const noseBase = head.nose.y + 20 * head.nose.length;
-    const chin = head.point(0.5, 1)[1];
-    function bounds2(u) {
-      const t = 2 * u - 1, r = Math.abs(t), w = Math.max(0, 1 - t * t);
-      const x = mouth2.x + t * half;
-      const corner = t < 0 ? lip.left : lip.right;
-      const shape = w ** (0.82 - 0.23 * lip.rounding);
-      const bow = (0.85 * exp(t / 0.18) - 0.59 * exp((r - 0.31) / 0.17)) * (1 - 0.36 * open);
-      const rawTop = offset + corner + (lip.upperMid - corner) * shape + bow * w;
-      const rawBottom = rawTop + lip.gap * w ** (0.72 - 0.18 * lip.rounding);
-      const lobe = exp((r - 0.29) / 0.22);
-      const upper2 = (7.1 + 2.6 * lobe + 1.25 * open) * puff * w ** 0.71;
-      const lower2 = (9.9 + 1.7 * open) * puff * w ** 0.68;
-      const top = Math.max(rawTop - raise * w, noseBase + upper2 + 2 - 14 * r * r);
-      const bottom = lip.gap === 0 ? top : Math.max(top, Math.min(rawBottom, chin - lower2 - 9));
-      return { x, top, bottom, w, r, upper: upper2, lower: lower2 };
-    }
-    function rim(b, sign) {
-      const gap = b.bottom - b.top;
-      const part = clamp15(gap / 8, 0, 1);
-      const projection = (3.9 + lip.rounding * 5.2 + 0.65 * open) * stretch;
-      const tuck = sign > 0 ? part * (0.6 + lip.biteAmount * 2.35) : 0;
-      return 0.25 + Math.sqrt(b.w) * (projection - tuck);
-    }
-    function surface2(u, v, sign) {
-      const b = bounds2(u);
-      const lower2 = sign > 0;
-      const edge = lower2 ? b.bottom : b.top;
-      const height = lower2 ? b.lower : b.upper;
-      const travel = v * (0.28 + v * (1.44 - 0.72 * v));
-      const y = edge + sign * height * travel;
-      const fall = 1 - v * v * (3 - 2 * v);
-      const arc = 6.75 * v * (1 - v) ** 2;
-      const roll = (lower2 ? 3.7 : 3.05) * Math.sqrt(puff * b.w) * (1 + 0.24 * open);
-      const z = head.depth(b.x, y) + 0.25 + (rim(b, sign) - 0.25) * fall + roll * arc;
-      return [b.x, y, z];
-    }
-    return { half, lip, offset, bounds: bounds2, rim, surface: surface2 };
-  }
-  function dentalArch(mesh, head, lower2) {
-    const { mouth: mouth2, jaw, restDepth } = head;
-    const scale = mouth2.scale / 1.32;
-    const z = restDepth(mouth2.x, mouth2.y) - (lower2 ? 16 : 10);
-    const edges = lower2 ? [0, 10, 20, 30, 39] : [0, 13, 24, 34, 42];
+  function dentalArch(mesh, head, lower3) {
+    const { mouth: mouth3, jaw, restDepth } = head;
+    const scale = mouth3.scale / 1.32;
+    const z = restDepth(mouth3.x, mouth3.y) - (lower3 ? 16 : 10);
+    const edges = lower3 ? [0, 10, 20, 30, 39] : [0, 13, 24, 34, 42];
     for (const sign of [-1, 1]) for (let i = 0; i < edges.length - 1; i++) {
       const start = edges[i], width = edges[i + 1] - start;
       mesh.grid("teeth", 10, 8, (u, v) => {
         const t = 2 * u - 1;
         const dx = sign * scale * (start + width * (0.5 + 0.497 * t * (1 - 0.09 * (1 - v) ** 2)));
-        const edge = (lower2 ? 3 : 0.6) + (lower2 ? 1 : -1) * (0.85 * t ** 4 + (i === 1 ? 1.1 : 0));
-        const y = mouth2.y + edge + (lower2 ? 1 : -1) * (1 - v) * (lower2 ? 14 : 17);
+        const edge = (lower3 ? 3 : 0.6) + (lower3 ? 1 : -1) * (0.85 * t ** 4 + (i === 1 ? 1.1 : 0));
+        const y = mouth3.y + edge + (lower3 ? 1 : -1) * (1 - v) * (lower3 ? 14 : 17);
         const depth = z - 0.01 * dx * dx - 1.6 * t ** 4 - 1.8 * (2 * v - 1) ** 2;
-        const p = [mouth2.x + dx, y, depth];
-        return lower2 ? jaw.transform(p) : p;
+        const p = [mouth3.x + dx, y, depth];
+        return lower3 ? jaw.transform(p) : p;
       });
     }
   }
-  function addFeatures(mesh, head, person, pose) {
-    const { depth, nose, mouth: mouth2 } = head;
+  function addFeatures(mesh, head, person, pose, contours2 = lipContours(head, person, pose)) {
+    const { depth, nose, mouth: mouth3 } = head;
     for (const sign of [-1, 1]) {
       ear(mesh, head, sign);
       mesh.grid("nostril", 24, 5, (u, v) => {
-        const a = 2 * pi * u;
+        const a = 2 * pi3 * u;
         const x = nose.x + sign * (12 + 6.6 * v * Math.cos(a)) * nose.width;
         const y = nose.y + (14 + 3.1 * v * Math.sin(a) - 1.4 * v * Math.cos(a)) * nose.length;
         return [x, y, depth(x, y) + 0.52 * (1 - v * v) + 0.19];
       });
     }
-    const { lip, bounds: bounds2, rim, surface: surface2 } = lipContours(head, person, pose);
+    const { lip, bounds: bounds2, rim, surface: surface2 } = contours2;
     const liningWidth = (b) => Math.min((b.bottom - b.top) * 0.12, 1.55 * b.w);
     function lining(b, sign, v) {
       const y = (sign < 0 ? b.top : b.bottom) - sign * liningWidth(b) * v * v;
@@ -6988,15 +7151,15 @@ var ProceduralCharacters = (() => {
       mesh.grid(sign < 0 ? "upper" : "lower", LIP_SEGMENTS, 12, (u, v) => surface2(u, v, sign));
       if (lip.gap > 0) mesh.grid("wet", LIP_SEGMENTS, 4, (u, v) => lining(bounds2(u), sign, v));
     }
-    const reveal = clamp15((pose.teeth ?? 75) / 100, 0, 1);
+    const reveal = clamp20((pose.teeth ?? 75) / 100, 0, 1);
     mesh.grid("mouth", LIP_SEGMENTS, 16, (u, v) => {
       const b = bounds2(u);
       const { x, top, bottom, w } = b;
       const width = liningWidth(b);
       const y = top + width + (bottom - top - 2 * width) * v;
       const recess = Math.min(1, lip.gap / 12) * w * (1 - (2 * v - 1) ** 4);
-      const purse = clamp15((lip.rounding - 0.46) / 0.36, 0, 1);
-      const lowerWall = clamp15((v - 0.3) * 2.5, 0, 1) * lip.biteAmount;
+      const purse = clamp20((lip.rounding - 0.46) / 0.36, 0, 1);
+      const lowerWall = clamp20((v - 0.3) * 2.5, 0, 1) * lip.biteAmount;
       const inset = (49 - 15 * (1 - reveal) * (1 - v)) * (1 - 0.92 * purse) * (1 - 0.91 * lowerWall);
       return [x, y, depth(x, y) + 0.25 - recess * inset];
     });
@@ -7006,22 +7169,887 @@ var ProceduralCharacters = (() => {
     }
     if (lip.gap > 8) {
       const lift = lip.tongueAmount;
-      const z = head.restDepth(mouth2.x, mouth2.y) - 30 + lift * 9;
+      const z = head.restDepth(mouth3.x, mouth3.y) - 30 + lift * 9;
       mesh.grid("tongue", 28, 12, (u, v) => {
         const t = 2 * u - 1;
-        const x = mouth2.x + t * 27;
-        const y = mouth2.y + 2 - 11 * lift + 8 * t * t + v * 20;
-        return head.jaw.transform([x, y, z - 15 * t * t - 9 * (2 * v - 1) ** 2 - 1.7 * exp(t / 0.12)]);
+        const x = mouth3.x + t * 27;
+        const y = mouth3.y + 2 - 11 * lift + 8 * t * t + v * 20;
+        return head.jaw.transform([x, y, z - 15 * t * t - 9 * (2 * v - 1) ** 2 - 1.7 * exp2(t / 0.12)]);
       });
     }
   }
 
-  // studio/sculpt-render.js
-  function cameraParameters(crop = 0, distance = 2900) {
-    const d = Number.isFinite(distance) ? Math.min(4200, Math.max(1200, distance)) : 2900;
-    const halfFrame = (370 - 145 * crop) * (1 - 110 / 1700) / (1 - 110 / d);
-    return [390 - 78 * crop, halfFrame, d];
+  // studio/render/webgl/sculpt-bust.js
+  var tau = Math.PI * 2;
+  var bump2 = (x, w) => Math.exp(-(x * x) / (w * w));
+  var mix2 = (a, b, t) => a + (b - a) * t;
+  function addBust(mesh, person) {
+    const rand = randomSource("bust/" + person.identity.phase);
+    const asym = rand() * 18 - 9;
+    const phase = rand() * tau;
+    const build = { slim: -1, athletic: 0, stocky: 1 }[person.build] ?? 0;
+    const neck = 61 + build * 7 + rand() * 5;
+    const collar = 94 + build * 7;
+    const shoulder = 333 + build * 17 + rand() * 12;
+    const drop = 46 + rand() * 15;
+    function collarPoint(a) {
+      const f = Math.max(0, Math.cos(a));
+      return [200 + collar * Math.sin(a), 526 + drop * f ** 1.65, 87 * Math.cos(a) - 6];
+    }
+    mesh.grid("skin", 88, 36, (u, v) => {
+      const a = tau * u, sn = Math.sin(a), cs = Math.cos(a), f = Math.max(0, cs);
+      const edge = collarPoint(a);
+      const envelope = Math.sin(Math.PI * v);
+      const tendon = 4.4 * bump2(Math.abs(sn) - (0.96 - 0.68 * v), 0.17) * envelope;
+      const throat = (2 + build) * bump2(sn, 0.22) * bump2(v - 0.61, 0.105);
+      const dip = -6 * bump2(sn, 0.24) * bump2(v - 0.9, 0.09);
+      const ridge = 4 * bump2(v - 0.92 + 0.14 * Math.abs(sn), 0.052) * bump2(Math.abs(sn) - 0.54, 0.35);
+      const x = 200 + sn * mix2(neck, collar, v ** 3.8);
+      const y = mix2(382, edge[1], v);
+      const z = cs * mix2(63 + build * 4, 87, v ** 3) - 6 - 10 * envelope + f * (tendon + throat + dip + ridge);
+      return [x, y, z];
+    });
+    const stations = [
+      [collar, 87, 526, drop],
+      [collar + 34, 99, 537, drop - 3],
+      [214, 119, 559, 42],
+      [shoulder - 57, 132, 581, 34],
+      [shoulder - 19, 142, 622, 27],
+      [shoulder - 4, 149, 685, 22],
+      [shoulder, 153, 758, 16],
+      [shoulder + 6, 150, 855, 11]
+    ];
+    function interpolate(v, k) {
+      const n = stations.length - 1, i = Math.min(n - 1, Math.floor(v * n)), t = v * n - i;
+      const a = stations[Math.max(0, i - 1)][k], b = stations[i][k], c = stations[i + 1][k], d = stations[Math.min(n, i + 2)][k];
+      return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+    }
+    function cloth(a, v) {
+      const sn = Math.sin(a), cs = Math.cos(a), f = Math.max(0, cs);
+      const x = interpolate(v, 0) * sn;
+      const y = interpolate(v, 2) + interpolate(v, 3) * f ** 1.65;
+      const slope = sn * asym * Math.sin(v * Math.PI * 0.85);
+      const side = Math.abs(x);
+      const roll = 4 * Math.sin(10 * v + phase + sn * 2) * bump2(side - 170, 93);
+      const sleeve = side - (shoulder - 101) + 0.16 * (y - 680) + sn * 8;
+      const folds = -14 * bump2(sleeve, 13) + 6 * bump2(sleeve - 19, 20) - 5 * bump2(sleeve + 33, 11);
+      const chest = 11 * bump2(side - 130, 85) * bump2(y - 700, 83) - 5 * bump2(x, 22) * bump2(y - 680, 96);
+      const wrinkles = 3.5 * Math.sin(21 * v + sn * 7 + phase) * bump2(v - 0.24, 0.17);
+      const z = interpolate(v, 1) * cs - 6 + Math.min(1, 5 * v) * f * (roll + chest + wrinkles + folds * bump2(y - 722, 94));
+      return [200 + x, y + slope, z];
+    }
+    mesh.grid("fabric", 128, 70, (u, v) => cloth(tau * u, v));
+    mesh.grid("trim", 96, 14, (u, v) => {
+      const a = u * tau, b = v * tau;
+      const [x, y, z] = collarPoint(a);
+      const r = 4.8 + 4.9 * Math.sin(b);
+      return [x + r * Math.sin(a), y + 5.4 * Math.cos(b) + 1.2, z + r * Math.cos(a)];
+    });
+    function garmentDepth(x, y) {
+      let lo = 0, hi = 1;
+      const angle = (v) => Math.asin(Math.max(-0.995, Math.min(0.995, (x - 200) / interpolate(v, 0))));
+      for (let i = 0; i < 14; i++) {
+        const mid = (lo + hi) * 0.5, sn = Math.sin(angle(mid));
+        const height = interpolate(mid, 2) + interpolate(mid, 3) * (1 - sn * sn) ** 0.825 + sn * asym * Math.sin(mid * Math.PI * 0.85);
+        if (height < y) lo = mid;
+        else hi = mid;
+      }
+      return cloth(angle(hi), hi)[2] + 1.2;
+    }
+    function panel(name, shape, cols = 28, rows = 22) {
+      mesh.grid(name, cols, rows, (u, v) => {
+        const p = shape(u, v), z = garmentDepth(p[0], p[1]);
+        return [p[0], p[1], z + (p[2] || 0)];
+      });
+    }
+    function frontBand(name, y0, y1, width, depth = 1.8) {
+      mesh.grid(name, 8, 32, (u, v) => {
+        const t = 2 * u - 1, x = 200 + t * width;
+        const y = y0 + (y1 - y0) * v + 1.3 * Math.sin(Math.PI * v) * (1 - t * t);
+        return [x, y, garmentDepth(x, y) + depth * Math.sqrt(Math.max(0, 1 - t * t))];
+      });
+    }
+    const outfit = person.outfit || "sweater";
+    if (!Object.hasOwn(outfits, outfit)) return;
+    if (outfit === "scarf") {
+      mesh.grid("trim", 88, 20, (u, v) => {
+        const a = tau * u, b = tau * v, [x, y, z] = collarPoint(a);
+        const radial = 6 + 14 * Math.cos(b), lift = 23 * Math.sin(b) - 11 + 4 * Math.sin(a * 3 + b * 2);
+        return [x + radial * Math.sin(a), y + lift, z + radial * Math.cos(a)];
+      });
+      for (const side of [-1, 1]) panel("trim", (u, v) => {
+        const x = 213 + side * (17 + 17 * (u * 2 - 1)) + 12 * Math.sin(v * 2) + v * 15;
+        const y = 566 + (side > 0 ? 91 : 123) * v + 8 * u;
+        const z = 2.2 + 3 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v);
+        return [x, y, z];
+      }, 20, 28);
+    } else if (outfit === "hoodie") {
+      mesh.grid("fabric", 112, 26, (u, v) => {
+        const a = tau * u, b = tau * v, f = Math.max(0, Math.cos(a));
+        const [x, y, z] = collarPoint(a);
+        const r = 33 - 20 * f, rr = r * (0.83 + Math.cos(b));
+        return [x + rr * Math.sin(a), y + r * (1.15 * Math.sin(b) - 0.53) + 6 * Math.sin(a * 4), z + rr * Math.cos(a)];
+      });
+      for (const side of [-1, 1]) panel("trim", (u, v) => {
+        const x = 200 + side * (24 + 5 * u + 8 * v + 3 * Math.sin(6 * v));
+        return [x, 578 + v * 87, 4 + Math.sin(Math.PI * u)];
+      }, 6, 24);
+    } else if (outfit === "polo") {
+      for (const side of [-1, 1]) panel("trim", (u, v) => {
+        const x = 200 + side * mix2(6 + 84 * u, 48 + 56 * u, v);
+        const y = mix2(524 + drop - 32 * u * u, 626 - 62 * u, v);
+        return [x, y, 4 + 7 * Math.sin(Math.PI * u) * (1 - v)];
+      }, 26, 20);
+      frontBand("fabric", 576, 663, 9, 3.8);
+      for (let i = 0; i < 3; i++) oval(mesh, "trim", [200, 598 + i * 23, garmentDepth(200, 598 + i * 23) + 6], [4, 4, 2], 12);
+    } else if (outfit === "blazer") {
+      panel("trim", (u, v) => [200 + (2 * u - 1) * 60 * (1 - v), 526 + drop + 154 * v, 1.9]);
+      for (const side of [-1, 1]) {
+        panel("fabric", (u, v) => {
+          const x = 200 + side * (1 - v) * (56 + 78 * u);
+          return [x, mix2(551 + 38 * u + 14 * Math.sin(Math.PI * u), 737, v), 5 + 9 * Math.sin(Math.PI * u)];
+        }, 32, 26);
+        panel("fabric", (u, v) => {
+          const x = 200 + side * mix2(58 + 43 * u, 89 + 40 * u, v);
+          return [x, mix2(551 - 12 * u, 625 - 31 * u, v), 10 + 8 * Math.sin(Math.PI * v)];
+        }, 22, 18);
+      }
+    } else if (outfit === "zip") {
+      frontBand("trim", 526 + drop, 781, 3.2, 3.3);
+      oval(mesh, "frame", [200, 552 + drop, garmentDepth(200, 552 + drop) + 6], [5, 11, 3], 12);
+    } else if (outfit === "denim") {
+      for (const side of [-1, 1]) panel("fabric", (u, v) => {
+        const x = 200 + side * (85 + 93 * u), y = 638 + 30 * v + 18 * v * Math.sin(Math.PI * u);
+        return [x, y, 3.7 + 4 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)];
+      }, 18, 14);
+    } else if (outfit === "sweater") {
+      mesh.grid("fabric", 80, 8, (u, v) => {
+        const a = tau * u, b = tau * v, [x, y, z] = collarPoint(a), r = 2.1 + 1.2 * Math.sin(b);
+        return [x + r * Math.sin(a), y + 2.2 * Math.cos(b), z + r * Math.cos(a) + 1.1];
+      });
+    }
   }
+
+  // studio/render/webgl/headwear-fit.js
+  var styles2 = {
+    beanie: { hairCuff: 228, top: 55, base: 193, rx: 147, rz: 150, round: 0.82, band: 38, frontDrop: 3 },
+    cap: {
+      hairCuff: 203,
+      top: 73,
+      base: 202,
+      rx: 150,
+      rz: 157,
+      round: 0.82,
+      band: 4,
+      frontDrop: 5,
+      brim: "front",
+      brimX: 13,
+      brimZ: 80,
+      brimY: 228,
+      pitch: -9
+    },
+    beret: { hairCuff: 205, top: 78, base: 199, rx: 145, rz: 156, round: 0.61, band: 11, frontDrop: 15, tilt: 22 },
+    bucket: {
+      hairCuff: 183,
+      top: 79,
+      base: 180,
+      rx: 151,
+      rz: 149,
+      round: 0.88,
+      band: 5,
+      frontDrop: 4,
+      brim: "full",
+      brimX: 37,
+      brimZ: 49,
+      brimY: 234,
+      pitch: 6,
+      sag: 11
+    },
+    flatcap: {
+      hairCuff: 205,
+      top: 83,
+      base: 204,
+      rx: 145,
+      rz: 159,
+      round: 0.6,
+      band: 4,
+      frontDrop: 10,
+      forward: 14,
+      brim: "front",
+      brimX: 8,
+      brimZ: 57,
+      brimY: 222,
+      pitch: 7
+    },
+    fedora: {
+      hairCuff: 202,
+      top: 47,
+      base: 173,
+      rx: 151,
+      rz: 155,
+      round: 0.82,
+      band: 32,
+      frontDrop: 4,
+      brim: "full",
+      brimX: 50,
+      brimZ: 64,
+      brimY: 211,
+      pitch: 3,
+      sag: -13
+    }
+  };
+  function headwearFit(head, id) {
+    if (!Object.hasOwn(hats, id)) return;
+    const shape = styles2[id];
+    const apex = typeof head?.profile === "function" ? head.profile(95) : null;
+    const centerX = Number.isFinite(apex?.center) ? apex.center : 200;
+    const centerZ = Number.isFinite(apex?.front) ? apex.front + 3 : 0;
+    return { shape, centerX, centerZ };
+  }
+  function hairCuff(id) {
+    return Object.hasOwn(hats, id) ? styles2[id].hairCuff : 205;
+  }
+
+  // studio/render/webgl/sculpt-hair.js
+  var tau2 = 2 * Math.PI;
+  var mix3 = (a, b, t) => a + (b - a) * t;
+  var bump3 = (x, w) => Math.exp(-x * x / (w * w));
+  var smooth8 = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+  var cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  var unit2 = (a) => {
+    const length = Math.hypot(...a) || 1;
+    return a.map((x) => x / length);
+  };
+  function strand(mesh, guide, width, depth, weight, phase, rows = 20, cols = 10) {
+    const path = Array.from({ length: rows + 1 }, (_, i) => guide(i / rows));
+    let axis;
+    const rings = path.map((p, i) => {
+      const a = path[Math.max(i - 1, 0)], b = path[Math.min(i + 1, rows)];
+      const along = unit2([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+      if (!axis) {
+        const normal = unit2([p[0] - 200, Math.min(p[1] - 217, 0), p[2] + 10]);
+        axis = Math.abs(normal.reduce((sum, n, k) => sum + n * along[k], 0)) > 0.96 ? Math.abs(along[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0] : normal;
+      }
+      const across = unit2(cross(along, axis));
+      axis = cross(across, along);
+      return { p, across, normal: axis };
+    });
+    mesh.grid("hair", cols, rows, (u, t) => {
+      const { p, across, normal } = rings[Math.round(t * rows)];
+      const angle = tau2 * u;
+      const taper = smooth8(t / 0.23) * (1 - smooth8((t - 0.58) / 0.42)) ** 0.45;
+      const size3 = taper * (1 + 0.07 * Math.cos(4 * angle + phase + 4 * t));
+      const a = size3 * width * Math.cos(angle), b = size3 * depth * Math.sin(angle);
+      const point = p.map((v, k) => v + a * across[k] + b * normal[k]);
+      point.push(weight * smooth8((t - 0.35) / 0.65));
+      return point;
+    });
+  }
+  function addHair(mesh, head, person, underHat = false) {
+    const rand = randomSource("hair3d/" + person.identity.phase);
+    const cut = person.appearance?.cut ?? person.cut ?? person.hair;
+    const curls = cut === "curls", buzz = cut === "buzz", tied = cut === "ponytail" || cut === "bun";
+    const hanging = ["bob", "long", "waves"].includes(cut);
+    const hat3 = underHat ? person.hat || "cap" : null;
+    const start = hat3 ? hairCuff(hat3) : 95;
+    const clear = hat3 === "bucket" ? 253 : hat3 ? start + 20 : 95;
+    const initial = rand() * tau2, initialSide = rand() > 0.5 ? 1 : -1;
+    const phase = person.appearance?.hairPhase ?? initial, sign = person.appearance?.partSide ?? initialSide;
+    const part = sign * ((cut === "sidepart" ? 0.45 : 0.06) + rand() * 0.41);
+    const lift = (0.78 + rand() * 0.43) * ({
+      buzz: 4,
+      curls: 26,
+      pixie: 17,
+      crop: 12,
+      sidepart: 23,
+      waves: 21,
+      bob: 19,
+      long: 16,
+      bun: 11,
+      ponytail: 12
+    }[cut] ?? 14);
+    const frontY = (tied ? 200 : buzz ? 216 : curls ? 213 : 207) + rand() * 22 - 11;
+    const temple = 9 + rand() * 19, offset = rand() * 12 - 6;
+    function edge(a) {
+      const f = Math.cos(a), side = Math.sin(a);
+      const angle = Math.acos(Math.max(-1, Math.min(1, f)));
+      const shape = frontY + side * offset + 87 * smooth8((0.73 - f) / 0.68) + 98 * smooth8(-f / 0.91);
+      const temples = -temple * bump3(angle - 0.82, 0.29) + 15 * bump3(angle - 1.24, 0.14);
+      const fringe = 6 * Math.sin(a * 4 + phase) + 3 * Math.cos(a * 11 - phase) + 2 * Math.sin(a * 31 + phase);
+      return Math.max(start + 1, shape + temples + fringe + (tied || buzz ? 4 : -6) * bump3(a - part, 0.17));
+    }
+    function scalp(a, y) {
+      const row = head.profile(y), c = Math.cos(a);
+      const x = row.center + Math.sin(a) * row.width;
+      const z = c > 0 ? head.depth(x, y) : row.side + (row.side - row.back) * c;
+      return [x, y, z];
+    }
+    function shell(a, v, amount2 = 1, extra = 0) {
+      const y = mix3(start, edge(a), v * v);
+      const [x, , z] = scalp(a, y);
+      const s = Math.sin(a), c = Math.cos(a), t = Math.sin(v * Math.PI / 2);
+      const swirl = a * 15 + 3 * Math.sin(v * 3 + phase) + v * sign * 2;
+      const wave = 1.9 * Math.sin(swirl) + 1.4 * Math.cos(a * 31 + swirl * 0.6 + v * 5) + 0.78 * Math.sin(a * 62 + 6 * v);
+      const curl = 6 * Math.sin(13 * a + v * 15) + 4 * Math.cos(18 * a - v * 21) + 3 * Math.cos(27 * a + v * 11);
+      const grain = buzz ? 0.48 * Math.sin(68 * a + v * 42) + 0.45 * Math.sin(50 * a - 19 * v) : 0;
+      const flow = 1 + 0.22 * c + 0.12 * s * Math.sin(phase) + 0.12 * Math.cos(3 * a + phase);
+      const parting = buzz || curls || tied ? 0 : lift * 0.59 * bump3(a - part - 0.1 * Math.sin(v * 4), 0.072) * smooth8(c);
+      const taper = 1 - smooth8((v - (buzz ? 0.81 : 0.91)) / (buzz ? 0.19 : 0.09));
+      const band = hat3 === "beret" ? 210 + 15 * Math.max(0, c) + 6 * s : start;
+      const rise = hat3 ? 4 * smooth8((y - band) / Math.max(14, clear - start)) : lift * mix3(1, flow, t) + t * ((curls ? curl : wave * (buzz ? 0.23 : 1)) + grain - parting);
+      const h = (rise * taper - 0.38 * (1 - taper)) * amount2 + extra;
+      const outward = hat3 ? 1 : t;
+      return [x + s * h * outward, y - (hat3 ? 0 : h * Math.cos(v * Math.PI / 2)), z + c * h * outward];
+    }
+    mesh.grid("hair", buzz ? 192 : 160, 52, (u, v) => [...shell(tau2 * (u - 0.5), v), 0]);
+    const fine = buzz ? 118 : 51;
+    for (let i = 0; i < fine; i++) {
+      const a = (i + rand()) / fine * 2.96 - 1.48;
+      if (hat3 && edge(a) < clear + 3) continue;
+      const width = buzz ? 0.9 + rand() * 1.7 : 1.05 + rand() * 2.2;
+      const offset2 = (a > part ? 1 : -1) * (0.04 + rand() * (buzz ? 0.05 : 0.18));
+      const length = (buzz ? 3 : 4) + rand() * (buzz ? 6 : 11);
+      const arc = rand() * tau2;
+      strand(mesh, (t) => {
+        const az = a + offset2 * t;
+        const p = shell(az, 0.85 + 0.15 * t, smooth8(t * 3), t * (buzz ? 1.7 : 4));
+        p[1] += length * t * t;
+        return p;
+      }, width, width * 0.55, hat3 || buzz ? 0 : 0.08, arc, 8, 6);
+    }
+    if (buzz) return;
+    if (curls && !hat3) {
+      const count = 78 + Math.floor(rand() * 16);
+      for (let i = 0; i < count; i++) {
+        const a = i * 2.39996323 + rand() * 0.3;
+        const centre = 0.23 + 0.69 * Math.sqrt((i + 0.5) / count);
+        const radius = 9 + rand() * 11, turns2 = (0.68 + rand() * 0.61) * tau2;
+        const phase0 = rand() * tau2, direction = rand() < 0.25 ? -1 : 1;
+        const size3 = 5.8 + rand() * 6.1;
+        const thickness = 8 + rand() * 12;
+        strand(mesh, (t) => {
+          const angle = phase0 + t * turns2 * direction;
+          const az = a + Math.cos(angle) * radius / (45 + 90 * centre);
+          const v = centre + Math.sin(angle) * radius / (2 * centre * (edge(az) - 95));
+          const growth = smooth8(t * 3.4);
+          const h = thickness * Math.sin(Math.PI * t) * growth;
+          return shell(az, Math.max(0.09, Math.min(1, v)), growth, h);
+        }, size3, size3 * 0.86, 0.11, phase0, 21, 10);
+      }
+    } else if (!hat3 && !tied) {
+      const crop = cut === "crop", pixie = cut === "pixie";
+      for (const s of [-1, 1]) {
+        const across = s === -sign, n = across ? 19 : 12;
+        for (let j = 0; j < n; j++) {
+          const d = (j + 0.75 * rand()) / n;
+          const root = part + 0.035 * s + 0.09 * Math.sin(phase + 2 * d);
+          const sweep = (crop ? 0.55 : pixie ? 1.25 : across ? 1.92 : 1.13) * (0.65 + 0.53 * rand());
+          const from = 0.21 + 0.57 * d, to = 0.58 + 0.39 * d + 0.07 * rand();
+          const height = (crop ? 9 : pixie ? 15 : 19) * (0.56 + 0.66 * rand());
+          const width = 7 + rand() * 11;
+          const bend = rand() * tau2;
+          strand(mesh, (t) => {
+            const a = root + s * sweep * t + 0.045 * Math.sin(bend + 7 * t);
+            const f = Math.sin(Math.PI * t);
+            const v = mix3(from, to, t) + f * (pixie ? 0.13 * d : crop ? 0.06 : -0.04) + 0.024 * Math.sin(bend + 5 * t);
+            return shell(a, Math.min(1, v), smooth8(t * 4), f * height);
+          }, width, width * 0.54, crop ? 0.11 : 0.18, bend, 19, 10);
+        }
+      }
+    }
+    if (hanging) {
+      const bob = cut === "bob", waves = cut === "waves";
+      const bottom = (bob ? 458 : waves ? person.gender === "male" ? 384 : 484 : 532) + rand() * 36 - 18;
+      const slope = rand() * 44 - 22, width = rand() * 12 + 9;
+      const fringe = 1.04 + rand() * 0.16;
+      const count = 51;
+      for (let i = 0; i < count; i++) {
+        const fraction = (i + 0.65 * rand()) / count;
+        const a = mix3(fringe, tau2 - fringe, fraction);
+        const side = Math.sin(a);
+        const depth = i % 3 === 0 ? 1 : 0.45 * rand();
+        const around = rand() * 0.15 - 0.075;
+        const sway = rand() * 0.6 + phase;
+        const startY = hat3 ? start + 4 : 149 + rand() * 65;
+        const fall = bottom + slope * side + rand() * (bob ? 22 : 47) - 17 - (bob ? 23 : 38) * depth + Math.cos(a * 4 + phase) * (bob ? 11 : 18);
+        const endY = Math.min(fall, 528 + 39 * smooth8(-Math.cos(a)) + 0.23 * (fall - bottom));
+        const thickness = rand() * 7 + 10;
+        const reach = (i % 3 === 0 ? 0.73 : 0.97) * (bob ? 0.66 : 1);
+        const root = scalp(a, startY);
+        const radius = head.profile(268).width;
+        strand(mesh, (t) => {
+          if (!t) return root;
+          const y = mix3(startY, endY, t);
+          const turn = a + around * t + 0.066 * Math.sin(phase + a * 4 + 5 * t) * smooth8((t - 0.52) / 0.48);
+          const sn = Math.sin(turn), cs = Math.cos(turn);
+          const arc = Math.sin(t * Math.PI);
+          const wave = waves ? 14 * Math.sin(10 * t + sway + a * 3) : 5 * Math.sin(6 * t + sway + 4 * a);
+          const curl = (bob ? -18 : 14 * Math.sin(phase + a * 6 + around * 15)) * smooth8((t - 0.7) / 0.3);
+          const outward = width + 20 * depth + 10 * arc + wave + curl;
+          const x = 200 + sn * (radius + outward);
+          const z = -10 + cs * (153 + outward * 0.9) + (waves ? 10 : 4) * Math.sin(7 * t + sway) - 13 * t;
+          const h = hat3 ? smooth8((y - clear) / 40) : smooth8(t / 0.36);
+          if (h >= 1) return [x, y, z];
+          const [sx, , sz] = scalp(turn, y);
+          return [mix3(sx, x, h), y, mix3(sz, z, h)];
+        }, thickness, thickness * 0.86, reach, sway, 24, 10);
+      }
+      for (const side of [-1, 1]) for (let i = 0; i < 6; i++) {
+        const a = side * (0.98 + rand() * 0.23), y0 = hat3 ? clear + 3 : 181 + rand() * 34;
+        const root = scalp(a, y0), wave = rand() * tau2;
+        const endY = bottom - (26 + rand() * 65);
+        const tip = rand() * 23;
+        strand(mesh, (t) => {
+          const arc = Math.sin(t * Math.PI);
+          return [
+            root[0] + side * (33 * arc + tip * t + 6 * Math.sin(t * 7 + wave) * arc),
+            mix3(y0, endY, t),
+            root[2] + 9 * arc + 10 * Math.sin(wave + t * 5) * t
+          ];
+        }, 3 + rand() * 4, 3, 0.83, wave, 17, 7);
+      }
+    }
+    if (tied && !hat3) {
+      for (let i = 0; i < 29; i++) {
+        const a = tau2 * ((i + rand() * 0.4) / 29 - 0.5);
+        const turn = Math.sign(a) * (0.34 + rand() * 0.42);
+        const width = 6 + rand() * 10;
+        strand(
+          mesh,
+          (t) => shell(a + t * turn, 0.97 - t * 0.75, smooth8(t * 5), Math.sin(t * Math.PI) * 4),
+          width,
+          4,
+          0,
+          a,
+          16,
+          8
+        );
+      }
+    }
+    if (cut === "bun" && !hat3) {
+      const cx = 200 + sign * (17 + rand() * 27), cy = 90 + rand() * 17;
+      const r = 48 + rand() * 13;
+      for (let i = 0; i < 19; i++) {
+        const a = tau2 * i / 19;
+        const root = scalp(Math.PI + 0.33 * Math.sin(a), 119 + 9 * Math.cos(a));
+        const radius = r * (0.81 + 0.22 * rand());
+        strand(mesh, (t) => {
+          const angle = a + 1.86 * t;
+          const phi = t * Math.PI;
+          const arc = radius * Math.sin(phi);
+          const h = smooth8(t / 0.36);
+          return [
+            mix3(root[0], cx + arc * Math.cos(angle), h),
+            mix3(root[1], cy + radius * 0.84 * Math.cos(phi), h),
+            mix3(root[2], -91 + arc * 0.83 * Math.sin(angle), h)
+          ];
+        }, 13, 11, 0, a, 20, 10);
+      }
+    }
+    if (cut === "ponytail") {
+      const y0 = hat3 ? clear + 8 : 210 + rand() * 48;
+      const tie = sign * (93 + rand() * 50);
+      const length = 196 + rand() * 57;
+      for (let i = 0; i < 19; i++) {
+        const phase0 = rand() * tau2, width = 10 + rand() * 11;
+        const root = scalp(Math.PI + 0.12 * Math.sin(phase0), y0 + 8 * Math.cos(phase0));
+        const drop = length + rand() * 63 - 30;
+        const curl = rand() * 30;
+        strand(mesh, (t) => {
+          const arc = Math.sin(Math.PI * t);
+          const radius = (32 + curl * 0.42) * smooth8(t / 0.38);
+          return [
+            root[0] + tie * (1.2 * t - 0.2 * t * t) + radius * Math.cos(phase0 + 2 * t),
+            root[1] + drop * t - (hat3 ? 0 : 54) * arc,
+            root[2] - 55 * arc + radius * Math.sin(phase0 + 2 * t) + 58 * t * t
+          ];
+        }, width, width * 0.82, 1, phase0, 23, 10);
+      }
+    }
+  }
+
+  // studio/render/webgl/sculpt-hats.js
+  var TAU = Math.PI * 2;
+  var clamp21 = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  var smooth9 = (t) => {
+    t = clamp21(t, 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  function addHat(mesh, head, person = {}) {
+    const fit = headwearFit(head, person.hat);
+    if (!fit) return;
+    const { shape, centerX, centerZ } = fit;
+    const top = shape.top;
+    const base = shape.base;
+    const rx = shape.rx;
+    const rz = shape.rz;
+    const topDepth = Math.max(0.06, shape.round);
+    const baseFrontDrop = shape.frontDrop;
+    function baseY(a) {
+      return base + baseFrontDrop * Math.max(0, Math.cos(a)) + (person.hat === "beret" ? 6 * Math.sin(a) : 0);
+    }
+    const crownEdgeWave = (a) => person.hat === "beanie" ? 1.2 * Math.sin(a * 24) : 0;
+    mesh.grid("hat", 96, 48, (u, v) => {
+      const a = u * TAU;
+      const theta = v * Math.PI * 0.5;
+      const sin = Math.sin(a), cos = Math.cos(a);
+      const dome = Math.pow(Math.sin(theta), topDepth);
+      const tailored = person.hat === "fedora" || person.hat === "bucket";
+      const radial = tailored ? v < 0.35 ? 0.84 * Math.sin(v / 0.35 * Math.PI * 0.5) : 0.84 + 0.16 * (v - 0.35) / 0.65 : dome;
+      const easeY = tailored ? v < 0.35 ? 0.13 * (v / 0.35) ** 3 : 0.13 + 0.87 * (v - 0.35) / 0.65 : 1 - Math.cos(theta);
+      const beretOffset = (shape.tilt ?? 0) * (1 - smooth9(v));
+      const forward = (shape.forward ?? 0) * (1 - smooth9(v));
+      const bell3 = Math.sin(Math.PI * v);
+      let extra = 0, height = 0;
+      if (person.hat === "fedora") {
+        height = 22 * Math.exp(-((radial * sin) ** 2 / 0.14 + radial ** 2 * 0.88)) * (1 - smooth9(v));
+        extra = -18 * bell3 * Math.exp(-((Math.abs(sin) - 0.54) ** 2) / 0.06) * Math.max(0, cos);
+      } else if (person.hat === "beret") {
+        extra = (37 + 12 * sin) * bell3;
+        height = 18 * sin * bell3;
+      } else if (person.hat === "flatcap") {
+        extra = (14 + 33 * Math.max(0, cos)) * bell3;
+        height = 25 * cos * bell3;
+      } else if (person.hat === "cap") {
+        extra = -2.2 * Math.pow(Math.cos(3 * a), 36) * bell3;
+      } else if (person.hat === "beanie") {
+        extra = bell3 * (2.5 * Math.sin(16 * a) + 3 * Math.sin(4 * a + 5 * v));
+      }
+      return [
+        centerX + beretOffset + (rx * radial + extra) * sin,
+        top + (baseY(a) - top) * easeY + crownEdgeWave(a) * smooth9((v - 0.79) / 0.21) + height,
+        centerZ + forward + (rz * radial + extra) * cos
+      ];
+    });
+    const bandHeight = shape.band;
+    mesh.grid("hat", 96, 8, (u, v) => {
+      const a = u * TAU;
+      const lower3 = smooth9(v);
+      const radiusWave = person.hat === "beanie" ? (8 + 1.8 * Math.sin(a * 40)) * smooth9(v * 6) : 2 * Math.sin(Math.PI * v);
+      return [
+        centerX + (rx + radiusWave) * Math.sin(a),
+        baseY(a) + crownEdgeWave(a) * (1 - lower3) + bandHeight * lower3,
+        centerZ + (rz + radiusWave) * Math.cos(a)
+      ];
+    });
+    mesh.grid("hat", 96, 4, (u, v) => {
+      const a = TAU * u;
+      const h = person.hat === "beanie" ? 8 + 1.8 * Math.sin(a * 40) : 0;
+      return [centerX + (rx + h - 45 * v) * Math.sin(a), baseY(a) + bandHeight - 5 * v, centerZ + (rz + h - 45 * v) * Math.cos(a)];
+    });
+    if (person.hat === "cap" || person.hat === "beret") oval(mesh, "hat", [centerX + (shape.tilt ?? 0), top, centerZ], [8, 6, 8], 14);
+    if (shape.brim) {
+      let brimPoint = function(u, v, underside = 0) {
+        const a = angleAt(u);
+        const f = Math.max(0, Math.cos(a));
+        const rX = rx + (shape.brimX ?? 0) * v;
+        const rZ = rz + (shape.brimZ ?? 0) * v;
+        const edgeY = shape.brimY + (shape.pitch ?? 0) * f + (shape.sag ?? 0) * Math.abs(Math.sin(a));
+        const billArch = person.hat === "cap" || person.hat === "flatcap" ? 3.2 * f * v * (1 - v) : 1.6 * f * v * (1 - v);
+        return [
+          centerX + rX * Math.sin(a),
+          baseY(a) + bandHeight + (edgeY - baseY(a) - bandHeight) * v + billArch + thickness * v * underside,
+          centerZ + rZ * Math.cos(a) + billArch * 0.42 - 0.5 * underside * v
+        ];
+      };
+      const frontOnly = shape.brim === "front";
+      const angleAt = (u) => frontOnly ? (u - 0.5) * 2.56 : u * TAU;
+      const thickness = person.hat === "cap" || person.hat === "flatcap" ? 3.2 : 2.8;
+      mesh.grid("hat", 96, 16, (u, v) => brimPoint(u, v, 0));
+      mesh.grid("hat", 96, 16, (u, v) => brimPoint(u, v, 1));
+      mesh.grid("hat", 96, 5, (u, v) => {
+        const topPoint = brimPoint(u, 1, 0), bottomPoint = brimPoint(u, 1, 1);
+        return topPoint.map((p, i) => p + (bottomPoint[i] - p) * v);
+      });
+      if (frontOnly) {
+        for (const end of [0, 1]) mesh.grid("hat", 5, 16, (u, v) => {
+          const topPoint = brimPoint(end, u, 0), bottomPoint = brimPoint(end, u, 1);
+          return topPoint.map((p, i) => p + (bottomPoint[i] - p) * v);
+        });
+      }
+    }
+  }
+
+  // studio/render/webgl/spectacle-mount.js
+  var TAU2 = Math.PI * 2;
+  var clamp22 = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  var smooth10 = (t) => {
+    t = clamp22(t, 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  function spectacleMount(head, person) {
+    const raw = person.glasses;
+    const style = typeof raw === "string" ? raw : raw?.id;
+    if (!raw || !style || style === "none") return;
+    const anchors = head?.eyes;
+    if (!Array.isArray(anchors) || anchors.length !== 2 || typeof head.depth !== "function" || typeof head.profile !== "function") return;
+    const { rx, ry, stroke } = spectacleFit(person);
+    const corner = style === "square" ? 0.39 : 1;
+    let bridgeZ = head.depth(200, (anchors[0].y + anchors[1].y) * 0.5) + 9;
+    const plane = (x) => bridgeZ - 11e-4 * (x - 200) ** 2;
+    const lensCenterY = (anchors[0].y + anchors[1].y) * 0.5 + 1;
+    function lensPoint(anchor, t) {
+      const a = t * TAU2;
+      const sx = Math.cos(a), sy = Math.sin(a);
+      const x = anchor.x + rx * Math.sign(sx) * Math.pow(Math.abs(sx), corner);
+      const y = lensCenterY + ry * Math.sign(sy) * Math.pow(Math.abs(sy), corner);
+      return [x, y, plane(x)];
+    }
+    let clearance = 0;
+    for (const anchor of anchors) for (let i = 0; i < 72; i++) {
+      const [x, y, z] = lensPoint(anchor, i / 72);
+      const lift = 13 * smooth10((y - lensCenterY + 3) / 29);
+      clearance = Math.max(clearance, head.depth(x, y) + stroke / 2 + lift + 2 - z);
+    }
+    bridgeZ += clearance;
+    const left = anchors[0], right = anchors[1];
+    const lx = left.x + rx, rxInner = right.x - rx;
+    const bridgeY = lensCenterY;
+    const bridge = (t) => {
+      const x = lx + (rxInner - lx) * t;
+      const arch = Math.sin(Math.PI * t);
+      const y = bridgeY - 6 * arch;
+      return [x, y, plane(x) + 2.6 * arch];
+    };
+    const arms = anchors.map((anchor) => {
+      const sign = anchor.sign ?? (anchor === left ? -1 : 1);
+      const startX = anchor.x + sign * rx;
+      const startY = lensCenterY;
+      const startZ = plane(startX);
+      const side = head.profile(startY);
+      const endX = side.center + sign * (side.width + 2);
+      const endY = startY - 3.5;
+      const endSide = head.profile(endY);
+      const endZ = endSide.side + 8;
+      return (t) => {
+        const ease2 = smooth10(t);
+        const x = startX + (endX - startX) * (1 - (1 - t) ** 3);
+        const y = startY - 2.4 * Math.sin(Math.PI * t) - 3.5 * t;
+        const desired = startZ + (endZ - startZ) * ease2;
+        const z = Math.max(desired, head.depth(x, y) + 5.5 * (1 - ease2) + 2.5 * ease2);
+        return [x, y, z];
+      };
+    });
+    return { rims: anchors.map((anchor) => (t) => lensPoint(anchor, t)), stroke, bridge, arms };
+  }
+
+  // studio/render/webgl/sculpt-glasses.js
+  var TAU3 = Math.PI * 2;
+  var unit3 = (v) => {
+    const n = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / n, v[1] / n, v[2] / n];
+  };
+  function addTube(mesh, curve, closed, radius, columns = 64, rows = 8) {
+    mesh.grid("frame", columns, rows, (u, v) => {
+      const t = u;
+      const eps = 1 / (columns * 4);
+      const before = closed ? (t - eps + 1) % 1 : Math.max(0, t - eps);
+      const after = closed ? (t + eps) % 1 : Math.min(1, t + eps);
+      const p = curve(t), a = curve(before), b = curve(after);
+      const tangent = unit3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+      let normal = unit3([-tangent[1], tangent[0], 0]);
+      if (Math.hypot(normal[0], normal[1]) < 0.1) normal = [1, 0, 0];
+      const binormal = unit3([
+        tangent[1] * normal[2] - tangent[2] * normal[1],
+        tangent[2] * normal[0] - tangent[0] * normal[2],
+        tangent[0] * normal[1] - tangent[1] * normal[0]
+      ]);
+      const phi = v * TAU3;
+      const r = radius * (1 + 0.045 * Math.cos(phi * 3));
+      const cn = Math.cos(phi) * r, cb = Math.sin(phi) * r;
+      return [
+        p[0] + normal[0] * cn + binormal[0] * cb,
+        p[1] + normal[1] * cn + binormal[1] * cb,
+        p[2] + normal[2] * cn + binormal[2] * cb
+      ];
+    });
+  }
+  function addGlasses2(mesh, head, person = {}) {
+    const mount = spectacleMount(head, person);
+    if (!mount) return;
+    for (const rim of mount.rims) addTube(mesh, rim, true, mount.stroke / 2, 72, 8);
+    addTube(mesh, mount.bridge, false, 2.1, 30, 8);
+    for (const arm of mount.arms) addTube(mesh, arm, false, 1.65, 36, 7);
+  }
+
+  // studio/render/webgl/portrait-geometry.js
+  function portraitGeometry(upload, onRebuild) {
+    const mesh = meshBuffer(), skin = skinSurface();
+    let head, person, orbits, contours2, lastActor, lastUnderHat, previousShape, previousFace;
+    return function prepare2(source, pose, state) {
+      const start = onRebuild ? performance.now() : 0;
+      const actorDirty = lastActor !== source;
+      if (actorDirty) person = portraitInput(source);
+      const underHat = Boolean(state.extras && person.hat);
+      const hairDirty = actorDirty || underHat !== lastUnderHat;
+      let featuresDirty = actorDirty;
+      const planes = { ...pose, brow: Math.round((pose.brow ?? 0) * 0.5) * 2 };
+      const shape = ["jaw", "open", "smile", "brow", "asym", "worry", "cheek", "cheekL", "cheekR", "cornerL", "cornerR"].map((k) => planes[k] ?? 0).join("/");
+      const { hairSwing: hairSwing2, followYaw, followPitch, tilt, nod, breath, ...facePose } = pose;
+      const face = JSON.stringify(facePose);
+      if (actorDirty) {
+        mesh.clear();
+        addBust(mesh, person);
+        upload(0, mesh);
+      }
+      if (actorDirty || shape !== previousShape) {
+        head = makeHead(person, planes);
+        skin.rebuild(head);
+        upload(1, skin.mesh);
+        head = Object.assign(Object.create(head), { depth: skin.depth });
+        featuresDirty = true;
+        previousShape = shape;
+      }
+      if (hairDirty) {
+        const rest = makeHead(person);
+        mesh.clear();
+        addHair(mesh, rest, person, underHat);
+        upload(3, mesh);
+        if (actorDirty) {
+          mesh.clear();
+          addGlasses2(mesh, rest, person);
+          addHat(mesh, rest, person);
+          upload(4, mesh);
+        }
+      }
+      const faceChanged = face !== previousFace;
+      if (featuresDirty || faceChanged) {
+        orbits = head.eyes.map((anchor) => orbitFrame(head, anchor, person, pose));
+        contours2 = lipContours(head, person, pose);
+        mesh.clear();
+        addEyes(mesh, head, person, pose, orbits);
+        addFeatures(mesh, head, person, pose, contours2);
+        upload(2, mesh);
+        previousFace = face;
+      }
+      lastActor = source;
+      lastUnderHat = underHat;
+      if (onRebuild && (featuresDirty || faceChanged || hairDirty)) onRebuild(performance.now() - start);
+      return { head, person, orbits, contours: contours2 };
+    };
+  }
+
+  // studio/render/webgl/mesh-buffers.js
+  function meshBuffers(gl) {
+    const parts = ["bust", "head", "features", "hair", "extras"].map(() => {
+      const vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
+      for (let i = 0; i < 3; i++) {
+        gl.enableVertexAttribArray(i);
+        gl.vertexAttribPointer(i, i === 2 ? 1 : 3, gl.FLOAT, false, 28, i * 12);
+      }
+      return { vao, vb, ib, count: 0, bytes: 0 };
+    });
+    function upload(index, mesh) {
+      const part = parts[index];
+      if (index === 1) part.grid = mesh.skinGrid;
+      gl.bindVertexArray(part.vao);
+      if (index === 3) {
+        part.weights ??= gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, part.weights);
+        gl.bufferData(gl.ARRAY_BUFFER, mesh.flexibility, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, part.vb);
+      gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.DYNAMIC_DRAW);
+      part.count = mesh.indices.length;
+      part.bytes = mesh.vertices.byteLength + mesh.indices.byteLength + (index === 3 ? mesh.flexibility.byteLength : 0);
+    }
+    return {
+      parts,
+      upload,
+      byteLength: () => parts.reduce((bytes, part) => bytes + part.bytes, 0),
+      dispose() {
+        for (const part of parts) {
+          gl.deleteVertexArray(part.vao);
+          gl.deleteBuffer(part.vb);
+          gl.deleteBuffer(part.ib);
+          if (part.weights) gl.deleteBuffer(part.weights);
+          part.bytes = 0;
+        }
+      }
+    };
+  }
+
+  // studio/render/webgl/decode-guide.js
+  function decodeGuide(bytes, size3, samples, wantDepth, wantKinds) {
+    const side = size3 * samples;
+    const mid = samples >> 1;
+    const depth = wantDepth ? new Float32Array(size3 * size3) : void 0;
+    if (depth) for (let y = 0; y < size3; y++) for (let x = 0; x < size3; x++) {
+      const i = (((size3 - 1 - y) * samples + mid) * side + x * samples + mid) * 4;
+      depth[y * size3 + x] = bytes[i + 3] ? (bytes[i] * 256 + bytes[i + 1] - 32768) / 16 : NaN;
+    }
+    const kinds = wantKinds ? new Uint8Array(side * side) : void 0;
+    if (kinds) for (let y = 0; y < side; y++) {
+      const start = (side - 1 - y) * side * 4 + 2;
+      const row = y * side;
+      for (let x = 0; x < side; x++) kinds[row + x] = bytes[start + x * 4];
+    }
+    return { depth, kinds };
+  }
+
+  // studio/render/webgl/guide-target.js
+  function guideTarget(gl, canvas, renderGuide) {
+    let guide, guideReadback;
+    function bind(size3) {
+      guide ??= { buffer: gl.createFramebuffer(), color: gl.createRenderbuffer(), z: gl.createRenderbuffer() };
+      gl.bindFramebuffer(gl.FRAMEBUFFER, guide.buffer);
+      if (guide.size === size3) return;
+      for (const [target2, format, attachment] of [
+        [guide.color, gl.RGBA8, gl.COLOR_ATTACHMENT0],
+        [guide.z, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]
+      ]) {
+        gl.bindRenderbuffer(gl.RENDERBUFFER, target2);
+        gl.renderbufferStorage(gl.RENDERBUFFER, format, size3, size3);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, target2);
+      }
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error("Brak bufora głębi FX");
+      guide.size = size3;
+      guide.bytes = new Uint8Array(size3 * size3 * 4);
+    }
+    function read(person, state, size3, samples = 1, { depth: wantDepth = true, kinds: wantKinds = true } = {}) {
+      try {
+        const side = size3 * samples;
+        if (!guideReadback || guideReadback.state !== state || guideReadback.person !== person || guideReadback.side !== side) {
+          guideReadback = void 0;
+          bind(side);
+          renderGuide(person, state, side);
+          gl.readPixels(0, 0, side, side, gl.RGBA, gl.UNSIGNED_BYTE, guide.bytes);
+          guideReadback = { person, state, side };
+        }
+        return decodeGuide(guide.bytes, size3, samples, wantDepth, wantKinds);
+      } finally {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+      }
+    }
+    return {
+      read,
+      invalidate() {
+        guideReadback = void 0;
+      },
+      memoryUsage() {
+        const pixels = (guide?.size ?? 0) ** 2;
+        return { guideColor: pixels * 4, guideDepth: pixels * 3, cpuReadback: guide?.bytes.byteLength ?? 0 };
+      },
+      dispose() {
+        if (guide) {
+          gl.deleteFramebuffer(guide.buffer);
+          gl.deleteRenderbuffer(guide.color);
+          gl.deleteRenderbuffer(guide.z);
+        }
+        guide = guideReadback = void 0;
+      }
+    };
+  }
+
+  // studio/render/webgl/shaders.js
   var vertex = `#version 300 es
 layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
@@ -7159,19 +8187,19 @@ void main(){
   vec3 rimLight=normalize(vec3(-key.x,-.4,-.54));
   float rim=max(dot(N,rimLight),0.)*fresnel;
   vec3 H=normalize(V+key);
-  bool eye=kind>=1 && kind<=3;
-  float gloss=clay ? .034 : eye ? .06 : kind==7 ? .014 : kind==14 ? .035 : .043;
+  bool eye=kind==${ids.sclera} || kind==${ids.iris} || kind==${ids.pupil};
+  float gloss=clay ? .034 : eye ? .06 : kind==${ids.fabric} ? .014 : kind==${ids.hair} ? .035 : .043;
   float spec=clamp(dot(H,N),0.,1.);
   float shine=pow(spec,clay ? 27. : eye ? 105. : 36.)*gloss*exposed;
   // Fade fine detail before the projected samples become subpixel.
   float detail=1.-smoothstep(.85,3.8,length(fwidth(local)));
   vec2 center=local.x<200.?eyeCenters.xy:eyeCenters.zw;
   vec2 delta=local.xy-center;
-  if(kind==0 && part==0) {
+  if(kind==${ids.skin} && part==0) {
     // Limit indirect sky light at the junction between jaw and throat.
     ambient*=.58+.42*smoothstep(435.,548.,local.y);
   }
-  if(kind==0 && !clay) {
+  if(kind==${ids.skin} && !clay) {
     // Broaden the red response at grazing incidence. This approximates a
     // warm terminator without extending the cast-shadow visibility test.
     float wrap=max(0.,(ndl+.42)/1.42)-wrapped;
@@ -7183,7 +8211,7 @@ void main(){
     ambient+=vec3(.063,.056,.055)*(1.-.52*diff)*sqrt(fill);
     shine*=.46;
   }
-  if(kind==0 && part!=0 && local.z>-32.) {
+  if(kind==${ids.skin} && part!=0 && local.z>-32.) {
     vec2 d=(delta-vec2(0.,-4.))/vec2(37.,20.);
     float socket=exp(-dot(d,d));
     albedo*=1.-.24*socket;
@@ -7263,62 +8291,62 @@ void main(){
           smoothstep(-30.,7.,local.z)*smoothstep(290.,340.,restY);
         float density=beard==3?.38:beard==2?.87:.93;
         float alpha=coverage*clamp(density*(1.+.26*patchiness+.27*tuft+.25*fleck),0.,1.);
-        vec3 pigment=pigments[14]*(1.+.28*tuft+.49*fleck);
+        vec3 pigment=pigments[${ids.hair}]*(1.+.28*tuft+.49*fleck);
         albedo=mix(albedo,pigment,alpha);
         shine*=1.-.66*alpha;
       }
     }
   }
-  if(kind==17 && !clay) {
+  if(kind==${ids.nostril} && !clay) {
     // Invert the tilted nasal opening parameterization from addFeatures.
     // The thin alar rim merges with the surrounding skin at the perimeter.
     vec2 p=(local.xy-noseTip.xy)/noseTip.zw;
     float u=(abs(p.x)-12.)/6.6;
     float v=(p.y-14.+1.4*u)/3.1;
     float edge=smoothstep(.48,1.,length(vec2(u,v)));
-    albedo=mix(albedo,pigments[0]*vec3(1.,.86,.8),.87*edge);
+    albedo=mix(albedo,pigments[${ids.skin}]*vec3(1.,.86,.8),.87*edge);
     shine*=.06+.33*edge;
   }
-  if((kind==9||kind==10)&&!clay) {
+  if((kind==${ids.upper}||kind==${ids.lower})&&!clay) {
     vec4 rim=lipAt(local.x);
-    float travel=kind==9?(rim.x-local.y)/max(.1,rim.x-rim.z):(local.y-rim.y)/max(.1,rim.w-rim.y);
+    float travel=kind==${ids.upper}?(rim.x-local.y)/max(.1,rim.x-rim.z):(local.y-rim.y)/max(.1,rim.w-rim.y);
     float moist=1.-smoothstep(.22,.96,travel);
     float groove=valueNoise(vec2(local.x*.78,travel*1.7))*detail;
     albedo*=.99+.09*groove;
-    albedo=mix(albedo,pigments[0],.36*smoothstep(.72,1.,travel));
+    albedo=mix(albedo,pigments[${ids.skin}],.36*smoothstep(.72,1.,travel));
     shine=(.017*pow(spec,20.)+(.02+.065*moist)*pow(spec,95.))*
-      exposed*(kind==10?1.:.60)*(1.+groove*.48);
+      exposed*(kind==${ids.lower}?1.:.60)*(1.+groove*.48);
     float seam=abs(local.y-.5*(rim.x+rim.y));
     float contact=(1.-smoothstep(.15,2.1,seam))*(1.-smoothstep(.2,3.,rim.y-rim.x));
     albedo*=1.-.76*contact;
     shine*=1.-contact;
   }
-  if(kind==4&&!clay) {
+  if(kind==${ids.brow}&&!clay) {
     float fiber=valueNoise(vec2(local.x+sign(local.x-200.)*local.y*.57,local.y*.21));
     albedo*=1.+.41*fiber*detail;
     shine*=.39;
   }
-  if(kind==5&&!clay) {
+  if(kind==${ids.crease}&&!clay) {
     // Crease strips include the upper lash line and the softer lid fold.
     float fold=1.-smoothstep(-17.,-10.,delta.y);
-    albedo=mix(albedo,pigments[0],.085+.30*fold);
+    albedo=mix(albedo,pigments[${ids.skin}],.085+.30*fold);
     shine*=.28;
   }
-  if(kind==12 && !clay) {
+  if(kind==${ids.teeth} && !clay) {
     float x=abs(local.x-200.);
     vec4 gum=lipAt(local.x);
     float cavity=min(local.y-gum.x,gum.y-local.y);
     albedo*=.94*(1.-.47*smoothstep(12.,38.,x))*(.48+.52*smoothstep(0.,6.,cavity));
     shine*=.36;
   }
-  if(kind==7 && !clay) {
+  if(kind==${ids.fabric} && !clay) {
     float seamY=local.y-.083*local.z+.00018*(local.x-200.)*(local.x-200.);
-    if(outfit==1) albedo=mix(albedo,pigments[8],smoothstep(.39,.55,cos(seamY*.156)));
+    if(outfit==1) albedo=mix(albedo,pigments[${ids.trim}],smoothstep(.39,.55,cos(seamY*.156)));
     if(outfit==2) albedo*=1.-.45*(1.-smoothstep(1.7,3.8,abs(local.x-200.)));
     if(outfit==3) albedo*=.92+.045*cos(local.x*.85+3.*sin(local.y*.045));
     albedo*=.975+.05*hash2(floor(local.xy*.85));
   }
-  if(kind==16 && !clay) {
+  if(kind==${ids.hat} && !clay) {
     albedo*=.97+.06*hash2(floor(local.xy*1.1));
     float a=atan(local.x-200.,local.z+9.);
     if(hatStyle==1) albedo*=1.-.72*smoothstep(169.,172.,local.y)*(1.-smoothstep(198.,200.,local.y));
@@ -7326,7 +8354,7 @@ void main(){
     if(hatStyle==3&&local.y<206.) albedo*=1.-.31*pow(abs(cos(a*3.)),240.);
     if(hatStyle==4) albedo*=1.-.32*smoothstep(157.,159.,local.y)*(1.-smoothstep(178.,180.,local.y));
   }
-  if(kind==14 && !clay) {
+  if(kind==${ids.hair} && !clay) {
     // Break up highlights at two scales without a repeating comb pattern.
     vec2 uv=local.xy+local.z*vec2(.51,-.24);
     float clump=valueNoise(uv*.052);
@@ -7347,11 +8375,11 @@ void main(){
     vec2 opening=local.x<200.?bounds.xy:bounds.zw;
     float contact=smoothstep(-1.,9.,local.y-opening.x);
     float meniscus=1.-smoothstep(0.,1.4,abs(opening.y-local.y));
-    if(kind==1) {
+    if(kind==${ids.sclera}) {
       float corner=smoothstep(.33,1.,abs(lateral));
       albedo*=mix(vec3(.94,.97,1.),vec3(.8,.66,.61),corner);
     }
-    if(kind==2) {
+    if(kind==${ids.iris}) {
       vec2 ray=iris/max(.1,r);
       float fibers=valueNoise(ray*17.+r*.12);
       albedo*=(.84+.42*fibers*detail+.37*smoothstep(-5.,8.,iris.y))*
@@ -7368,7 +8396,7 @@ void main(){
     rim*=.32;
   }
   vec3 color=albedo*(ambient+direct+bounce)+vec3(shine)+vec3(.37,.45,.53)*rim*.44;
-  if(!clay && kind==0) {
+  if(!clay && kind==${ids.skin}) {
     // Scale all channels together at the shoulder to preserve skin hue.
     float peak=max(color.r,max(color.g,color.b));
     float high=max(0.,peak-.76);
@@ -7379,38 +8407,9 @@ void main(){
   outColor=vec4(mix(12.92*color,1.055*pow(color,vec3(1./2.4))-.055,
     greaterThan(color,vec3(.0031308))),1.);
 }`;
-  function palette2(person, clay) {
-    const colors3 = {
-      skin: person.skin,
-      sclera: "#d5cec2",
-      iris: person.irisColor,
-      pupil: "#211a1b",
-      brow: person.hairColor,
-      crease: "#55322c",
-      wet: "#b97768",
-      fabric: person.top,
-      trim: person.accent,
-      upper: "#96564d",
-      lower: "#bf776b",
-      mouth: "#391d25",
-      teeth: "#eee4d3",
-      tongue: "#a85b5f",
-      hair: person.hairColor,
-      frame: spectacleFit(person).ink,
-      hat: person.hatColor,
-      nostril: "#52332e"
-    };
-    return materials.flatMap((name) => {
-      const hex = clay ? ["nostril", "mouth"].includes(name) ? "#706d69" : "#c4c0b9" : colors3[name] || "#8f7461";
-      return hex.slice(1).match(/../g).map((channel, i) => {
-        const tone = parseInt(channel, 16) / 255;
-        return decode(!clay && (name === "upper" || name === "lower") ? tone * 0.62 + parseInt(person.skin.slice(1 + i * 2, 3 + i * 2), 16) / 255 * 0.38 : tone);
-      });
-    });
-  }
-  function renderer(canvas) {
-    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, preserveDrawingBuffer: true });
-    if (!gl) throw Error("Ta próba wymaga WebGL 2.");
+
+  // studio/render/webgl/portrait-programs.js
+  function portraitPrograms(gl) {
     function program(frag) {
       const p = gl.createProgram();
       for (const [kind, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, frag]]) {
@@ -7443,83 +8442,95 @@ void main(){
   float z=floor(world.z*16.+32768.5);
   packedZ=vec4(floor(z/256.),mod(z,256.),float(kind),255.)/255.;
 }`);
-    const map = gl.createTexture(), buffer = gl.createFramebuffer();
-    gl.bindTexture(gl.TEXTURE_2D, map);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 1024, 1024);
-    for (const [key, value] of [
-      [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE],
-      [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
-      [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
-      [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-      [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
-      [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]
-    ]) gl.texParameteri(gl.TEXTURE_2D, key, value);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, map, 0);
-    gl.drawBuffers([gl.NONE]);
-    gl.readBuffer(gl.NONE);
-    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error("Brak bufora cieni");
+    return { main, depth };
+  }
+
+  // studio/render/webgl/material-colors.js
+  function materialColors(person, clay = false) {
+    const colors3 = {
+      skin: person.skin,
+      sclera: "#d5cec2",
+      iris: person.irisColor,
+      pupil: "#211a1b",
+      brow: person.hairColor,
+      crease: "#55322c",
+      wet: "#b97768",
+      fabric: person.top,
+      trim: person.accent,
+      upper: "#96564d",
+      lower: "#bf776b",
+      mouth: "#391d25",
+      teeth: "#eee4d3",
+      tongue: "#a85b5f",
+      hair: person.hairColor,
+      frame: spectacleFit(person).ink,
+      hat: person.hatColor,
+      nostril: "#52332e"
+    };
+    return materials.map((name) => {
+      const hex = clay ? ["nostril", "mouth"].includes(name) ? "#706d69" : "#c4c0b9" : colors3[name] || "#8f7461";
+      return hex.slice(1).match(/../g).map((channel, i) => {
+        const tone = parseInt(channel, 16) / 255;
+        return !clay && (name === "upper" || name === "lower") ? tone * 0.62 + parseInt(person.skin.slice(1 + i * 2, 3 + i * 2), 16) / 255 * 0.38 : tone;
+      });
+    });
+  }
+
+  // studio/render/webgl/sculpt-render.js
+  var palette2 = (person, clay) => materialColors(person, clay).flat().map(decode);
+  function renderer(canvas) {
+    const gl = canvas.getContext("webgl2", { antialias: true, alpha: true, preserveDrawingBuffer: true });
+    if (!gl) throw Error("Ta próba wymaga WebGL 2.");
+    const { main, depth } = portraitPrograms(gl);
+    let shadowTarget;
+    function shadowBuffer() {
+      if (shadowTarget) return shadowTarget;
+      const map = gl.createTexture(), buffer = gl.createFramebuffer();
+      gl.bindTexture(gl.TEXTURE_2D, map);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, 1024, 1024);
+      for (const [key, value] of [
+        [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE],
+        [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL],
+        [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+        [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+        [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]
+      ]) gl.texParameteri(gl.TEXTURE_2D, key, value);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, map, 0);
+      gl.drawBuffers([gl.NONE]);
+      gl.readBuffer(gl.NONE);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error("Brak bufora cieni");
+      shadowTarget = { map, buffer };
+      return shadowTarget;
+    }
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
-    const parts = ["bust", "head", "features", "hair", "extras"].map(() => {
-      const vao = gl.createVertexArray(), vb = gl.createBuffer(), ib = gl.createBuffer();
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, vb);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-      for (let i = 0; i < 3; i++) {
-        gl.enableVertexAttribArray(i);
-        gl.vertexAttribPointer(i, i === 2 ? 1 : 3, gl.FLOAT, false, 28, i * 12);
-      }
-      return { vao, vb, ib, count: 0 };
-    });
+    const meshes = meshBuffers(gl);
+    const { parts } = meshes;
     const radians = Math.PI / 180;
-    let guide;
-    function guideBuffer(size3) {
-      guide ??= { buffer: gl.createFramebuffer(), color: gl.createRenderbuffer(), z: gl.createRenderbuffer() };
-      gl.bindFramebuffer(gl.FRAMEBUFFER, guide.buffer);
-      if (guide.size === size3) return;
-      for (const [target2, format, attachment] of [
-        [guide.color, gl.RGBA8, gl.COLOR_ATTACHMENT0],
-        [guide.z, gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]
-      ]) {
-        gl.bindRenderbuffer(gl.RENDERBUFFER, target2);
-        gl.renderbufferStorage(gl.RENDERBUFFER, format, size3, size3);
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, target2);
-      }
-      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw Error("Brak bufora głębi FX");
-      guide.size = size3;
-      guide.bytes = new Uint8Array(size3 * size3 * 4);
-    }
+    const guide = guideTarget(gl, canvas, renderPass);
     function upload(index, mesh) {
-      const part = parts[index];
-      if (index === 1) part.grid = mesh.skinGrid;
-      gl.bindVertexArray(part.vao);
-      if (index === 3) {
-        part.weights ??= gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, part.weights);
-        gl.bufferData(gl.ARRAY_BUFFER, mesh.flexibility, gl.STATIC_DRAW);
-        gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
-      }
-      gl.bindBuffer(gl.ARRAY_BUFFER, part.vb);
-      gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.DYNAMIC_DRAW);
-      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.DYNAMIC_DRAW);
-      part.count = mesh.indices.length;
+      guide.invalidate();
+      meshes.upload(index, mesh);
     }
-    function draw(person, state, guideSize = 0) {
-      const { yaw, pitch, roll, body, azimuth, elevation, clay, fill, shadows, crop, nod, breath, hair: hair2 } = state;
+    function draw(person, state) {
+      guide.invalidate();
+      renderPass(person, state);
+    }
+    function renderPass(person, state, guideSize = 0) {
+      const { yaw, pitch, roll, body, azimuth, elevation, clay, fill, shadows, crop, nod, breath, hair: hair3 } = state;
       const key = lightVector(azimuth, elevation);
       const pigments = palette2(person, clay);
-      const beardStyle = state.beard === "auto" ? hair2 ? person.beard : null : state.beard;
+      const beardStyle = state.beard === "auto" ? hair3 ? person.beard : null : state.beard;
       const camera = cameraParameters(crop, state.distance);
+      const target2 = !guideSize && shadows ? shadowBuffer() : null;
       for (const pass of guideSize ? [depth] : shadows ? [depth, main] : [main]) {
         const shadow = pass === depth && !guideSize;
         const { p, loc } = pass;
         gl.useProgram(p);
-        if (guideSize) guideBuffer(guideSize);
-        else gl.bindFramebuffer(gl.FRAMEBUFFER, shadow ? buffer : null);
-        gl.bindTexture(gl.TEXTURE_2D, shadow ? null : map);
+        if (!guideSize) gl.bindFramebuffer(gl.FRAMEBUFFER, shadow ? target2.buffer : null);
+        gl.bindTexture(gl.TEXTURE_2D, shadow ? null : target2?.map ?? null);
         gl.viewport(0, 0, shadow ? 1024 : guideSize || canvas.width, shadow ? 1024 : guideSize || canvas.height);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
         gl.uniform2fv(loc.hairSwing, state.hairSwing ?? [0, 0]);
@@ -7540,7 +8551,7 @@ void main(){
         gl.uniform4fv(loc.noseTip, state.noseTip);
         gl.uniform1i(loc.beard, { beard: 1, goatee: 2, stubble: 3 }[beardStyle] ?? 0);
         gl.uniform1i(loc.hatStyle, { fedora: 1, beanie: 2, cap: 3, bucket: 4 }[person.hat] ?? 0);
-        gl.uniform1i(loc.outfit, { stripes: 1, zip: 2, sweater: 3 }[person.outfit] ?? 0);
+        gl.uniform1i(loc.outfit, outfits[person.outfit]?.shading ?? 0);
         gl.uniform1i(loc.freckles, person.appearance?.freckles ?? person.face.miscLine?.id === "freckles1");
         gl.uniform1f(loc.seed, person.identity.phase);
         if (shadow) {
@@ -7549,7 +8560,7 @@ void main(){
         } else gl.disable(gl.POLYGON_OFFSET_FILL);
         for (let i = 0; i < parts.length; i++) {
           const part = parts[i];
-          if (!part.count || i === 3 && !hair2 || i === 4 && !state.extras) continue;
+          if (!part.count || i === 3 && !hair3 || i === 4 && !state.extras) continue;
           gl.uniform1i(loc.part, i);
           gl.uniform3f(loc.angles, (i ? yaw : body) * radians, i ? pitch * radians : 0, i ? roll * radians : 0);
           gl.uniform1f(loc.heightOffset, i ? nod : breath);
@@ -7558,863 +8569,37 @@ void main(){
         }
       }
     }
-    function readGuide(person, state, size3, samples = 1) {
-      try {
-        const side = size3 * samples;
-        draw(person, state, side);
-        const { bytes } = guide;
-        gl.readPixels(0, 0, side, side, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
-        const mid = samples >> 1;
-        const depth2 = new Float32Array(size3 * size3);
-        for (let y = 0; y < size3; y++) for (let x = 0; x < size3; x++) {
-          const i = (((size3 - 1 - y) * samples + mid) * side + x * samples + mid) * 4;
-          depth2[y * size3 + x] = bytes[i + 3] ? (bytes[i] * 256 + bytes[i + 1] - 32768) / 16 : NaN;
-        }
-        const kinds = new Uint8Array(side * side);
-        for (let y = 0; y < side; y++) for (let x = 0; x < side; x++)
-          kinds[y * side + x] = bytes[((side - 1 - y) * side + x) * 4 + 2];
-        return { depth: depth2, kinds };
-      } finally {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.viewport(0, 0, canvas.width, canvas.height);
-      }
-    }
-    return { upload, draw, readGuide };
-  }
-
-  // studio/sculpt-eyes.js
-  var clamp16 = (x, a, b) => Math.max(a, Math.min(x, b));
-  var pi2 = Math.PI;
-  var mix = (a, b, t) => a + (b - a) * t;
-  var smooth5 = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
-  var bell2 = (t) => Math.exp(-t * t);
-  function headAngles(view, pose) {
-    return [
-      clamp16((view.yaw ?? 0) + (pose.followYaw ?? 0), -90, 90),
-      clamp16((view.pitch ?? 0) + (pose.followPitch ?? 0), -18, 18),
-      (view.roll ?? 0) - (pose.tilt ?? 0) * 0.075
-    ];
-  }
-  function aim(head, anchor, center, radius, pose) {
-    const z = pose.target?.[2] ?? 2900;
-    const targetX = pose.target?.[0] ?? 200 + clamp16(pose.gaze ?? 0, -100, 100) * 385e-5 * (z - 110);
-    const targetY = pose.target?.[1] ?? (head.eyes[0].y + head.eyes[1].y) * 0.5 - 1.6 + clamp16(pose.vertical ?? 0, -100, 100) * 265e-5 * (z - 110);
-    const slopeX = (targetX - anchor.x) / (z - center[2]);
-    const slopeY = (targetY - center[1]) / (z - center[2]);
-    const offset = anchor.x - center[0];
-    const a = 1 + slopeX * slopeX + slopeY * slopeY, b = offset * slopeX;
-    const advance = (Math.sqrt(b * b + a * (radius * radius - offset * offset)) - b) / a;
-    return [slopeX * advance, slopeY * advance - 1.6];
-  }
-  function orbitFrame(head, anchor, person, pose = {}) {
-    const { x: cx, y: cy, sign } = anchor;
-    const { eyeWidth } = person.anatomy ?? person.identity;
-    const width = person.anatomy?.eyeHalfWidth ?? (27.78 + 0.38 * (Math.abs(cx - 200) - 59)) * (1 + 0.61 * (eyeWidth - 1));
-    const blink = clamp16(pose.blink ?? 0, 0, 1);
-    const slope = lidSlope(person, sign);
-    const inner = head.depth(cx - sign * width, cy + 1.6 + slope);
-    const outer = head.depth(cx + sign * width, cy + 1.6 - slope);
-    const radius = width * 1.49;
-    const nasal = clamp16((inner - outer) * 0.54, 1, 9);
-    const center = [cx - sign * nasal, cy - 1.6, head.depth(cx, cy) + 13.4 - Math.sqrt(radius * radius - nasal * nasal)];
-    const offset = aim(head, anchor, center, radius, pose);
-    const follow = offset[1] + 1.6;
-    function sphere(x, y, skin = head.depth(x, y)) {
-      const arc = Math.sqrt(Math.max(0, radius * radius - (x - center[0]) ** 2 - (y - center[1]) ** 2));
-      const socket = skin + 0.48;
-      const dz = center[2] + arc - socket;
-      const edge = smooth5((Math.abs(x - cx) / width - 0.76) / 0.24);
-      const d2 = (x - cx - offset[0]) ** 2 + (y - cy - offset[1]) ** 2;
-      const cap = 0.94 * Math.max(0, 1 - d2 / 218) ** 2;
-      return socket + (1 - edge) * (0.5 * (dz + Math.sqrt(dz * dz + 0.85)) + cap);
-    }
-    const bounds2 = lidBounds(person, pose, sign, cy, follow, blink, anchor.cheekLift ?? 0);
-    return { center, radius, width, sphere, bounds: bounds2, blink, offset };
-  }
-  function eye(mesh, head, anchor, person, pose) {
-    const { x: cx, y: cy, sign } = anchor;
-    const { phase } = person.identity;
-    const { width, sphere, bounds: bounds2, blink, offset, radius } = orbitFrame(head, anchor, person, pose);
-    const delicate = person.gender === "female" ? 1 : 0;
-    const worry = (pose.worry ?? 0) / 100, asym = (pose.asym ?? 0) / 100;
-    const xAt = (t) => cx + sign * t * width;
-    function ball(u, v) {
-      const t = u * 2 - 1, x = xAt(t);
-      const [upper2, lower2] = bounds2(t);
-      const y = mix(upper2, lower2, v);
-      return [x, y, sphere(x, y)];
-    }
-    if (blink < closedBlink) {
-      let disc = function(name, x0, y0, r, lift2) {
-        const nx = name === "wet" ? 0 : offset[0] / radius;
-        const ny = name === "wet" ? 0 : (offset[1] + 1.6) / radius;
-        const rx = r * Math.sqrt(1 - nx * nx);
-        const ry = r * Math.sqrt((1 - nx * nx - ny * ny) / (1 - nx * nx));
-        const skew = -r * r * nx * ny / rx;
-        function interval(t) {
-          const x = x0 + rx * t, y = y0 + skew * t;
-          const [upper2, lower2] = bounds2(clamp16((x - cx) * sign / width, -1, 1));
-          const half = ry * Math.sqrt(Math.max(0, 1 - t * t));
-          return [x, Math.max(y - half, upper2), Math.min(y + half, lower2)];
-        }
-        const visible = (t) => {
-          const [, lo, hi] = interval(t);
-          return hi > lo;
-        };
-        let middle = 0;
-        if (!visible(0)) {
-          while (middle < 16 && !visible(middle / 8 - 1)) middle++;
-          if (middle === 16) return;
-          middle = middle / 8 - 1;
-        }
-        function limit(end) {
-          let start = middle;
-          for (let i = 0; i < 12; i++) {
-            const t = (start + end) * 0.5;
-            if (visible(t)) start = t;
-            else end = t;
-          }
-          return start;
-        }
-        const left = limit(-1), right = limit(1);
-        mesh.grid(name, 32, 8, (u, v) => {
-          const t = mix(left, right, 0.5 - 0.5 * Math.cos(pi2 * u));
-          const [x, lo, hi] = interval(t);
-          const y = mix(lo, hi, v);
-          return [x, y, sphere(x, y) + lift2];
-        });
+    function memoryUsage() {
+      return {
+        meshBuffers: meshes.byteLength(),
+        ...guide.memoryUsage(),
+        shadowDepth: shadowTarget ? 1024 * 1024 * 3 : 0
       };
-      mesh.grid("sclera", 48, 12, ball);
-      const gx = cx + offset[0], gy = cy + offset[1];
-      disc("iris", gx, gy, 12.4, 0.22);
-      disc("pupil", gx, gy, 6.1, 0.42);
-      const [a, b] = bounds2(-0.875);
-      disc("wet", xAt(-0.875), mix(a, b, 0.58), 3.35, 0.27);
     }
-    for (const side of [-1, 1]) {
-      let lid = function(u, v) {
-        const t = 2 * u - 1;
-        const shape = Math.sqrt(Math.max(0, 1 - t * t));
-        const x0 = xAt(t);
-        const seam = bounds2(t)[top ? 0 : 1];
-        const x = x0 + sign * t * v * 4.5;
-        const y = seam + side * v * (5 + (top ? 17 + 9 * blink : 21) * shape);
-        const skin = head.depth(x, y);
-        const near = sphere(x, y, skin) + 0.055 + smooth5(v * 16) * (0.59 + 0.33 * shape);
-        const roll = (top ? 1.32 : 0.58) * bell2((v - 0.18) / 0.21) * smooth5(v / 0.13);
-        const groove = (top ? 0.91 : 0.21) * bell2((v - 0.49) / 0.12) * (1 - blink * 0.7) * smooth5(v / 0.18);
-        const contour = mix(near, skin - 0.21, smooth5((v - 0.08) / 0.86)) + shape * (roll - groove);
-        return [x, y, mix(contour, skin - 0.21, smooth5((Math.abs(t) - 0.91) / 0.09) * smooth5(v * 4))];
-      };
-      const top = side < 0;
-      mesh.grid("skin", 48, 16, lid);
-      if (!top) continue;
-      mesh.grid("crease", 48, 2, (u, v) => {
-        const [x, y, z] = lid(u, 0.49 + 0.027 * v * Math.sin(pi2 * u) * (1 - 0.8 * blink));
-        return [x, y, z + 0.13];
-      });
-      const lashes = delicate ? 20 : 14;
-      for (let i = 0; i < lashes; i++) {
-        const t = 0.16 + 0.81 * i / lashes;
-        const size3 = (delicate ? 5.8 : 3.1) * (0.68 + 0.3 * Math.sin(i * 1.7 + phase) + 0.44 * t);
-        mesh.grid("brow", 2, 4, (u, v) => {
-          const [x, y, z] = lid(t + 0.012 * u * (1 - v), 0.04);
-          return [x + sign * size3 * t * v, y + size3 * v * (blink - 0.74 * v), z + size3 * v];
-        });
+    let disposed = false;
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.useProgram(null);
+      meshes.dispose();
+      guide.dispose();
+      if (shadowTarget) {
+        gl.deleteFramebuffer(shadowTarget.buffer);
+        gl.deleteTexture(shadowTarget.map);
       }
-      mesh.grid("crease", 48, 3, (u, v) => {
-        const [x, y, z] = lid(u, v * 0.079 * Math.sin(pi2 * u) ** 0.55 * (0.76 + 0.4 * u) * (1 - 0.28 * blink));
-        return [x, y, z + 0.17];
-      });
+      shadowTarget = void 0;
+      gl.deleteProgram(main.p);
+      gl.deleteProgram(depth.p);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
-    const lift = (pose.brow ?? 0) * 0.2 + sign * asym * 13;
-    mesh.grid("brow", 40, 7, (u, v) => {
-      const t = 2 * u - 1;
-      const x = cx + sign * (t * (width + 12) + 2 + Math.min(0, worry) * 7 * (1 - u));
-      const taper = (0.64 + 0.36 * smooth5(u / 0.15)) * (1 - smooth5((u - 0.41) / 0.59));
-      const hairline = 0.9 + 0.07 * Math.sin(37 * u + phase) + 0.055 * Math.cos(73 * u + sign);
-      const thickness = (12.1 - 2.7 * delicate + 1.6 * Math.cos(phase * 2 * pi2)) * taper * hairline;
-      const arch = (6 + 4 * delicate + Math.cos(phase * 2 * pi2) * 3) * Math.sin(u * 2.7);
-      const y = cy - 28 - delicate * 3 - arch + 7 * t * t + 12 * worry * t - lift + (v - 0.5) * thickness;
-      return [x, y, head.depth(x, y) + 0.52 + 0.87 * taper * Math.sin(pi2 * v)];
-    });
-  }
-  function addEyes(mesh, head, person, pose = {}) {
-    for (const anchor of head.eyes) eye(mesh, head, anchor, person, pose);
+    return { upload, draw, readGuide: guide.read, memoryUsage, dispose };
   }
 
-  // studio/sculpt-bust.js
-  var tau = Math.PI * 2;
-  var bump2 = (x, w) => Math.exp(-(x * x) / (w * w));
-  var mix2 = (a, b, t) => a + (b - a) * t;
-  function addBust(mesh, person) {
-    const rand = randomSource("bust/" + person.identity.phase);
-    const asym = rand() * 18 - 9;
-    const phase = rand() * tau;
-    const build = { slim: -1, athletic: 0, stocky: 1 }[person.build] ?? 0;
-    const neck = 61 + build * 7 + rand() * 5;
-    const collar = 94 + build * 7;
-    const shoulder = 333 + build * 17 + rand() * 12;
-    const drop = 46 + rand() * 15;
-    function collarPoint(a) {
-      const f = Math.max(0, Math.cos(a));
-      return [200 + collar * Math.sin(a), 526 + drop * f ** 1.65, 87 * Math.cos(a) - 6];
-    }
-    mesh.grid("skin", 88, 36, (u, v) => {
-      const a = tau * u, sn = Math.sin(a), cs = Math.cos(a), f = Math.max(0, cs);
-      const edge = collarPoint(a);
-      const envelope = Math.sin(Math.PI * v);
-      const tendon = 4.4 * bump2(Math.abs(sn) - (0.96 - 0.68 * v), 0.17) * envelope;
-      const throat = (2 + build) * bump2(sn, 0.22) * bump2(v - 0.61, 0.105);
-      const dip = -6 * bump2(sn, 0.24) * bump2(v - 0.9, 0.09);
-      const ridge = 4 * bump2(v - 0.92 + 0.14 * Math.abs(sn), 0.052) * bump2(Math.abs(sn) - 0.54, 0.35);
-      const x = 200 + sn * mix2(neck, collar, v ** 3.8);
-      const y = mix2(382, edge[1], v);
-      const z = cs * mix2(63 + build * 4, 87, v ** 3) - 6 - 10 * envelope + f * (tendon + throat + dip + ridge);
-      return [x, y, z];
-    });
-    const stations = [
-      [collar, 87, 526, drop],
-      [collar + 34, 99, 537, drop - 3],
-      [214, 119, 559, 42],
-      [shoulder - 57, 132, 581, 34],
-      [shoulder - 19, 142, 622, 27],
-      [shoulder - 4, 149, 685, 22],
-      [shoulder, 153, 758, 16],
-      [shoulder + 6, 150, 855, 11]
-    ];
-    function interpolate(v, k) {
-      const n = stations.length - 1, i = Math.min(n - 1, Math.floor(v * n)), t = v * n - i;
-      const a = stations[Math.max(0, i - 1)][k], b = stations[i][k], c = stations[i + 1][k], d = stations[Math.min(n, i + 2)][k];
-      return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
-    }
-    function cloth(a, v) {
-      const sn = Math.sin(a), cs = Math.cos(a), f = Math.max(0, cs);
-      const x = interpolate(v, 0) * sn;
-      const y = interpolate(v, 2) + interpolate(v, 3) * f ** 1.65;
-      const slope = sn * asym * Math.sin(v * Math.PI * 0.85);
-      const side = Math.abs(x);
-      const roll = 4 * Math.sin(10 * v + phase + sn * 2) * bump2(side - 170, 93);
-      const sleeve = side - (shoulder - 101) + 0.16 * (y - 680) + sn * 8;
-      const folds = -14 * bump2(sleeve, 13) + 6 * bump2(sleeve - 19, 20) - 5 * bump2(sleeve + 33, 11);
-      const chest = 11 * bump2(side - 130, 85) * bump2(y - 700, 83) - 5 * bump2(x, 22) * bump2(y - 680, 96);
-      const wrinkles = 3.5 * Math.sin(21 * v + sn * 7 + phase) * bump2(v - 0.24, 0.17);
-      const z = interpolate(v, 1) * cs - 6 + Math.min(1, 5 * v) * f * (roll + chest + wrinkles + folds * bump2(y - 722, 94));
-      return [200 + x, y + slope, z];
-    }
-    mesh.grid("fabric", 128, 70, (u, v) => cloth(tau * u, v));
-    mesh.grid("trim", 96, 14, (u, v) => {
-      const a = u * tau, b = v * tau;
-      const [x, y, z] = collarPoint(a);
-      const r = 4.8 + 4.9 * Math.sin(b);
-      return [x + r * Math.sin(a), y + 5.4 * Math.cos(b) + 1.2, z + r * Math.cos(a)];
-    });
-    function garmentDepth(x, y) {
-      let lo = 0, hi = 1;
-      const angle = (v) => Math.asin(Math.max(-0.995, Math.min(0.995, (x - 200) / interpolate(v, 0))));
-      for (let i = 0; i < 14; i++) {
-        const mid = (lo + hi) * 0.5, sn = Math.sin(angle(mid));
-        const height = interpolate(mid, 2) + interpolate(mid, 3) * (1 - sn * sn) ** 0.825 + sn * asym * Math.sin(mid * Math.PI * 0.85);
-        if (height < y) lo = mid;
-        else hi = mid;
-      }
-      return cloth(angle(hi), hi)[2] + 1.2;
-    }
-    function panel(name, shape, cols = 28, rows = 22) {
-      mesh.grid(name, cols, rows, (u, v) => {
-        const p = shape(u, v), z = garmentDepth(p[0], p[1]);
-        return [p[0], p[1], z + (p[2] || 0)];
-      });
-    }
-    function frontBand(name, y0, y1, width, depth = 1.8) {
-      mesh.grid(name, 8, 32, (u, v) => {
-        const t = 2 * u - 1, x = 200 + t * width;
-        const y = y0 + (y1 - y0) * v + 1.3 * Math.sin(Math.PI * v) * (1 - t * t);
-        return [x, y, garmentDepth(x, y) + depth * Math.sqrt(Math.max(0, 1 - t * t))];
-      });
-    }
-    const outfit = person.outfit || "sweater";
-    if (outfit === "scarf") {
-      mesh.grid("trim", 88, 20, (u, v) => {
-        const a = tau * u, b = tau * v, [x, y, z] = collarPoint(a);
-        const radial = 6 + 14 * Math.cos(b), lift = 23 * Math.sin(b) - 11 + 4 * Math.sin(a * 3 + b * 2);
-        return [x + radial * Math.sin(a), y + lift, z + radial * Math.cos(a)];
-      });
-      for (const side of [-1, 1]) panel("trim", (u, v) => {
-        const x = 213 + side * (17 + 17 * (u * 2 - 1)) + 12 * Math.sin(v * 2) + v * 15;
-        const y = 566 + (side > 0 ? 91 : 123) * v + 8 * u;
-        const z = 2.2 + 3 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v);
-        return [x, y, z];
-      }, 20, 28);
-    } else if (outfit === "hoodie") {
-      mesh.grid("fabric", 112, 26, (u, v) => {
-        const a = tau * u, b = tau * v, f = Math.max(0, Math.cos(a));
-        const [x, y, z] = collarPoint(a);
-        const r = 33 - 20 * f, rr = r * (0.83 + Math.cos(b));
-        return [x + rr * Math.sin(a), y + r * (1.15 * Math.sin(b) - 0.53) + 6 * Math.sin(a * 4), z + rr * Math.cos(a)];
-      });
-      for (const side of [-1, 1]) panel("trim", (u, v) => {
-        const x = 200 + side * (24 + 5 * u + 8 * v + 3 * Math.sin(6 * v));
-        return [x, 578 + v * 87, 4 + Math.sin(Math.PI * u)];
-      }, 6, 24);
-    } else if (outfit === "polo") {
-      for (const side of [-1, 1]) panel("trim", (u, v) => {
-        const x = 200 + side * mix2(6 + 84 * u, 48 + 56 * u, v);
-        const y = mix2(524 + drop - 32 * u * u, 626 - 62 * u, v);
-        return [x, y, 4 + 7 * Math.sin(Math.PI * u) * (1 - v)];
-      }, 26, 20);
-      frontBand("fabric", 576, 663, 9, 3.8);
-      for (let i = 0; i < 3; i++) oval(mesh, "trim", [200, 598 + i * 23, garmentDepth(200, 598 + i * 23) + 6], [4, 4, 2], 12);
-    } else if (outfit === "blazer") {
-      panel("trim", (u, v) => [200 + (2 * u - 1) * 60 * (1 - v), 526 + drop + 154 * v, 1.9]);
-      for (const side of [-1, 1]) {
-        panel("fabric", (u, v) => {
-          const x = 200 + side * (1 - v) * (56 + 78 * u);
-          return [x, mix2(551 + 38 * u + 14 * Math.sin(Math.PI * u), 737, v), 5 + 9 * Math.sin(Math.PI * u)];
-        }, 32, 26);
-        panel("fabric", (u, v) => {
-          const x = 200 + side * mix2(58 + 43 * u, 89 + 40 * u, v);
-          return [x, mix2(551 - 12 * u, 625 - 31 * u, v), 10 + 8 * Math.sin(Math.PI * v)];
-        }, 22, 18);
-      }
-    } else if (outfit === "zip") {
-      frontBand("trim", 526 + drop, 781, 3.2, 3.3);
-      oval(mesh, "frame", [200, 552 + drop, garmentDepth(200, 552 + drop) + 6], [5, 11, 3], 12);
-    } else if (outfit === "denim") {
-      for (const side of [-1, 1]) panel("fabric", (u, v) => {
-        const x = 200 + side * (85 + 93 * u), y = 638 + 30 * v + 18 * v * Math.sin(Math.PI * u);
-        return [x, y, 3.7 + 4 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v)];
-      }, 18, 14);
-    } else if (outfit === "sweater") {
-      mesh.grid("fabric", 80, 8, (u, v) => {
-        const a = tau * u, b = tau * v, [x, y, z] = collarPoint(a), r = 2.1 + 1.2 * Math.sin(b);
-        return [x + r * Math.sin(a), y + 2.2 * Math.cos(b), z + r * Math.cos(a) + 1.1];
-      });
-    }
-  }
-
-  // studio/sculpt-hair.js
-  var tau2 = 2 * Math.PI;
-  var mix3 = (a, b, t) => a + (b - a) * t;
-  var bump3 = (x, w) => Math.exp(-x * x / (w * w));
-  var smooth6 = (t) => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
-  var cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-  var unit2 = (a) => {
-    const length = Math.hypot(...a) || 1;
-    return a.map((x) => x / length);
-  };
-  function strand(mesh, guide, width, depth, weight, phase, rows = 20, cols = 10) {
-    const path = Array.from({ length: rows + 1 }, (_, i) => guide(i / rows));
-    let axis;
-    const rings = path.map((p, i) => {
-      const a = path[Math.max(i - 1, 0)], b = path[Math.min(i + 1, rows)];
-      const along = unit2([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-      if (!axis) {
-        const normal = unit2([p[0] - 200, Math.min(p[1] - 217, 0), p[2] + 10]);
-        axis = Math.abs(normal.reduce((sum, n, k) => sum + n * along[k], 0)) > 0.96 ? Math.abs(along[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0] : normal;
-      }
-      const across = unit2(cross(along, axis));
-      axis = cross(across, along);
-      return { p, across, normal: axis };
-    });
-    mesh.grid("hair", cols, rows, (u, t) => {
-      const { p, across, normal } = rings[Math.round(t * rows)];
-      const angle = tau2 * u;
-      const taper = smooth6(t / 0.23) * (1 - smooth6((t - 0.58) / 0.42)) ** 0.45;
-      const size3 = taper * (1 + 0.07 * Math.cos(4 * angle + phase + 4 * t));
-      const a = size3 * width * Math.cos(angle), b = size3 * depth * Math.sin(angle);
-      const point = p.map((v, k) => v + a * across[k] + b * normal[k]);
-      point.push(weight * smooth6((t - 0.35) / 0.65));
-      return point;
-    });
-  }
-  var cuff = { beanie: 228, cap: 203, beret: 205, bucket: 183, flatcap: 205, fedora: 202 };
-  function addHair(mesh, head, person, underHat = false) {
-    const rand = randomSource("hair3d/" + person.identity.phase);
-    const cut = person.appearance?.cut ?? person.cut ?? person.hair;
-    const curls = cut === "curls", buzz = cut === "buzz", tied = cut === "ponytail" || cut === "bun";
-    const hanging = ["bob", "long", "waves"].includes(cut);
-    const hat2 = underHat ? person.hat || "cap" : null;
-    const start = hat2 ? cuff[hat2] ?? 205 : 95;
-    const clear = hat2 === "bucket" ? 253 : hat2 ? start + 20 : 95;
-    const initial = rand() * tau2, initialSide = rand() > 0.5 ? 1 : -1;
-    const phase = person.appearance?.hairPhase ?? initial, sign = person.appearance?.partSide ?? initialSide;
-    const part = sign * ((cut === "sidepart" ? 0.45 : 0.06) + rand() * 0.41);
-    const lift = (0.78 + rand() * 0.43) * ({
-      buzz: 4,
-      curls: 26,
-      pixie: 17,
-      crop: 12,
-      sidepart: 23,
-      waves: 21,
-      bob: 19,
-      long: 16,
-      bun: 11,
-      ponytail: 12
-    }[cut] ?? 14);
-    const frontY = (tied ? 200 : buzz ? 216 : curls ? 213 : 207) + rand() * 22 - 11;
-    const temple = 9 + rand() * 19, offset = rand() * 12 - 6;
-    function edge(a) {
-      const f = Math.cos(a), side = Math.sin(a);
-      const angle = Math.acos(Math.max(-1, Math.min(1, f)));
-      const shape = frontY + side * offset + 87 * smooth6((0.73 - f) / 0.68) + 98 * smooth6(-f / 0.91);
-      const temples = -temple * bump3(angle - 0.82, 0.29) + 15 * bump3(angle - 1.24, 0.14);
-      const fringe = 6 * Math.sin(a * 4 + phase) + 3 * Math.cos(a * 11 - phase) + 2 * Math.sin(a * 31 + phase);
-      return Math.max(start + 1, shape + temples + fringe + (tied || buzz ? 4 : -6) * bump3(a - part, 0.17));
-    }
-    function scalp(a, y) {
-      const row = head.profile(y), c = Math.cos(a);
-      const x = row.center + Math.sin(a) * row.width;
-      const z = c > 0 ? head.depth(x, y) : row.side + (row.side - row.back) * c;
-      return [x, y, z];
-    }
-    function shell(a, v, amount2 = 1, extra = 0) {
-      const y = mix3(start, edge(a), v * v);
-      const [x, , z] = scalp(a, y);
-      const s = Math.sin(a), c = Math.cos(a), t = Math.sin(v * Math.PI / 2);
-      const swirl = a * 15 + 3 * Math.sin(v * 3 + phase) + v * sign * 2;
-      const wave = 1.9 * Math.sin(swirl) + 1.4 * Math.cos(a * 31 + swirl * 0.6 + v * 5) + 0.78 * Math.sin(a * 62 + 6 * v);
-      const curl = 6 * Math.sin(13 * a + v * 15) + 4 * Math.cos(18 * a - v * 21) + 3 * Math.cos(27 * a + v * 11);
-      const grain = buzz ? 0.48 * Math.sin(68 * a + v * 42) + 0.45 * Math.sin(50 * a - 19 * v) : 0;
-      const flow = 1 + 0.22 * c + 0.12 * s * Math.sin(phase) + 0.12 * Math.cos(3 * a + phase);
-      const parting = buzz || curls || tied ? 0 : lift * 0.59 * bump3(a - part - 0.1 * Math.sin(v * 4), 0.072) * smooth6(c);
-      const taper = 1 - smooth6((v - (buzz ? 0.81 : 0.91)) / (buzz ? 0.19 : 0.09));
-      const band = hat2 === "beret" ? 210 + 15 * Math.max(0, c) + 6 * s : start;
-      const rise = hat2 ? 4 * smooth6((y - band) / Math.max(14, clear - start)) : lift * mix3(1, flow, t) + t * ((curls ? curl : wave * (buzz ? 0.23 : 1)) + grain - parting);
-      const h = (rise * taper - 0.38 * (1 - taper)) * amount2 + extra;
-      const outward = hat2 ? 1 : t;
-      return [x + s * h * outward, y - (hat2 ? 0 : h * Math.cos(v * Math.PI / 2)), z + c * h * outward];
-    }
-    mesh.grid("hair", buzz ? 192 : 160, 52, (u, v) => [...shell(tau2 * (u - 0.5), v), 0]);
-    const fine = buzz ? 118 : 51;
-    for (let i = 0; i < fine; i++) {
-      const a = (i + rand()) / fine * 2.96 - 1.48;
-      if (hat2 && edge(a) < clear + 3) continue;
-      const width = buzz ? 0.9 + rand() * 1.7 : 1.05 + rand() * 2.2;
-      const offset2 = (a > part ? 1 : -1) * (0.04 + rand() * (buzz ? 0.05 : 0.18));
-      const length = (buzz ? 3 : 4) + rand() * (buzz ? 6 : 11);
-      const arc = rand() * tau2;
-      strand(mesh, (t) => {
-        const az = a + offset2 * t;
-        const p = shell(az, 0.85 + 0.15 * t, smooth6(t * 3), t * (buzz ? 1.7 : 4));
-        p[1] += length * t * t;
-        return p;
-      }, width, width * 0.55, hat2 || buzz ? 0 : 0.08, arc, 8, 6);
-    }
-    if (buzz) return;
-    if (curls && !hat2) {
-      const count = 78 + Math.floor(rand() * 16);
-      for (let i = 0; i < count; i++) {
-        const a = i * 2.39996323 + rand() * 0.3;
-        const centre = 0.23 + 0.69 * Math.sqrt((i + 0.5) / count);
-        const radius = 9 + rand() * 11, turns2 = (0.68 + rand() * 0.61) * tau2;
-        const phase0 = rand() * tau2, direction = rand() < 0.25 ? -1 : 1;
-        const size3 = 5.8 + rand() * 6.1;
-        const thickness = 8 + rand() * 12;
-        strand(mesh, (t) => {
-          const angle = phase0 + t * turns2 * direction;
-          const az = a + Math.cos(angle) * radius / (45 + 90 * centre);
-          const v = centre + Math.sin(angle) * radius / (2 * centre * (edge(az) - 95));
-          const growth = smooth6(t * 3.4);
-          const h = thickness * Math.sin(Math.PI * t) * growth;
-          return shell(az, Math.max(0.09, Math.min(1, v)), growth, h);
-        }, size3, size3 * 0.86, 0.11, phase0, 21, 10);
-      }
-    } else if (!hat2 && !tied) {
-      const crop = cut === "crop", pixie = cut === "pixie";
-      for (const s of [-1, 1]) {
-        const across = s === -sign, n = across ? 19 : 12;
-        for (let j = 0; j < n; j++) {
-          const d = (j + 0.75 * rand()) / n;
-          const root = part + 0.035 * s + 0.09 * Math.sin(phase + 2 * d);
-          const sweep = (crop ? 0.55 : pixie ? 1.25 : across ? 1.92 : 1.13) * (0.65 + 0.53 * rand());
-          const from = 0.21 + 0.57 * d, to = 0.58 + 0.39 * d + 0.07 * rand();
-          const height = (crop ? 9 : pixie ? 15 : 19) * (0.56 + 0.66 * rand());
-          const width = 7 + rand() * 11;
-          const bend = rand() * tau2;
-          strand(mesh, (t) => {
-            const a = root + s * sweep * t + 0.045 * Math.sin(bend + 7 * t);
-            const f = Math.sin(Math.PI * t);
-            const v = mix3(from, to, t) + f * (pixie ? 0.13 * d : crop ? 0.06 : -0.04) + 0.024 * Math.sin(bend + 5 * t);
-            return shell(a, Math.min(1, v), smooth6(t * 4), f * height);
-          }, width, width * 0.54, crop ? 0.11 : 0.18, bend, 19, 10);
-        }
-      }
-    }
-    if (hanging) {
-      const bob = cut === "bob", waves = cut === "waves";
-      const bottom = (bob ? 458 : waves ? person.gender === "male" ? 384 : 484 : 532) + rand() * 36 - 18;
-      const slope = rand() * 44 - 22, width = rand() * 12 + 9;
-      const fringe = 1.04 + rand() * 0.16;
-      const count = 51;
-      for (let i = 0; i < count; i++) {
-        const fraction = (i + 0.65 * rand()) / count;
-        const a = mix3(fringe, tau2 - fringe, fraction);
-        const side = Math.sin(a);
-        const depth = i % 3 === 0 ? 1 : 0.45 * rand();
-        const around = rand() * 0.15 - 0.075;
-        const sway = rand() * 0.6 + phase;
-        const startY = hat2 ? start + 4 : 149 + rand() * 65;
-        const fall = bottom + slope * side + rand() * (bob ? 22 : 47) - 17 - (bob ? 23 : 38) * depth + Math.cos(a * 4 + phase) * (bob ? 11 : 18);
-        const endY = Math.min(fall, 528 + 39 * smooth6(-Math.cos(a)) + 0.23 * (fall - bottom));
-        const thickness = rand() * 7 + 10;
-        const reach = (i % 3 === 0 ? 0.73 : 0.97) * (bob ? 0.66 : 1);
-        const root = scalp(a, startY);
-        const radius = head.profile(268).width;
-        strand(mesh, (t) => {
-          if (!t) return root;
-          const y = mix3(startY, endY, t);
-          const turn = a + around * t + 0.066 * Math.sin(phase + a * 4 + 5 * t) * smooth6((t - 0.52) / 0.48);
-          const sn = Math.sin(turn), cs = Math.cos(turn);
-          const arc = Math.sin(t * Math.PI);
-          const wave = waves ? 14 * Math.sin(10 * t + sway + a * 3) : 5 * Math.sin(6 * t + sway + 4 * a);
-          const curl = (bob ? -18 : 14 * Math.sin(phase + a * 6 + around * 15)) * smooth6((t - 0.7) / 0.3);
-          const outward = width + 20 * depth + 10 * arc + wave + curl;
-          const x = 200 + sn * (radius + outward);
-          const z = -10 + cs * (153 + outward * 0.9) + (waves ? 10 : 4) * Math.sin(7 * t + sway) - 13 * t;
-          const h = hat2 ? smooth6((y - clear) / 40) : smooth6(t / 0.36);
-          if (h >= 1) return [x, y, z];
-          const [sx, , sz] = scalp(turn, y);
-          return [mix3(sx, x, h), y, mix3(sz, z, h)];
-        }, thickness, thickness * 0.86, reach, sway, 24, 10);
-      }
-      for (const side of [-1, 1]) for (let i = 0; i < 6; i++) {
-        const a = side * (0.98 + rand() * 0.23), y0 = hat2 ? clear + 3 : 181 + rand() * 34;
-        const root = scalp(a, y0), wave = rand() * tau2;
-        const endY = bottom - (26 + rand() * 65);
-        const tip = rand() * 23;
-        strand(mesh, (t) => {
-          const arc = Math.sin(t * Math.PI);
-          return [
-            root[0] + side * (33 * arc + tip * t + 6 * Math.sin(t * 7 + wave) * arc),
-            mix3(y0, endY, t),
-            root[2] + 9 * arc + 10 * Math.sin(wave + t * 5) * t
-          ];
-        }, 3 + rand() * 4, 3, 0.83, wave, 17, 7);
-      }
-    }
-    if (tied && !hat2) {
-      for (let i = 0; i < 29; i++) {
-        const a = tau2 * ((i + rand() * 0.4) / 29 - 0.5);
-        const turn = Math.sign(a) * (0.34 + rand() * 0.42);
-        const width = 6 + rand() * 10;
-        strand(
-          mesh,
-          (t) => shell(a + t * turn, 0.97 - t * 0.75, smooth6(t * 5), Math.sin(t * Math.PI) * 4),
-          width,
-          4,
-          0,
-          a,
-          16,
-          8
-        );
-      }
-    }
-    if (cut === "bun" && !hat2) {
-      const cx = 200 + sign * (17 + rand() * 27), cy = 90 + rand() * 17;
-      const r = 48 + rand() * 13;
-      for (let i = 0; i < 19; i++) {
-        const a = tau2 * i / 19;
-        const root = scalp(Math.PI + 0.33 * Math.sin(a), 119 + 9 * Math.cos(a));
-        const radius = r * (0.81 + 0.22 * rand());
-        strand(mesh, (t) => {
-          const angle = a + 1.86 * t;
-          const phi = t * Math.PI;
-          const arc = radius * Math.sin(phi);
-          const h = smooth6(t / 0.36);
-          return [
-            mix3(root[0], cx + arc * Math.cos(angle), h),
-            mix3(root[1], cy + radius * 0.84 * Math.cos(phi), h),
-            mix3(root[2], -91 + arc * 0.83 * Math.sin(angle), h)
-          ];
-        }, 13, 11, 0, a, 20, 10);
-      }
-    }
-    if (cut === "ponytail") {
-      const y0 = hat2 ? clear + 8 : 210 + rand() * 48;
-      const tie = sign * (93 + rand() * 50);
-      const length = 196 + rand() * 57;
-      for (let i = 0; i < 19; i++) {
-        const phase0 = rand() * tau2, width = 10 + rand() * 11;
-        const root = scalp(Math.PI + 0.12 * Math.sin(phase0), y0 + 8 * Math.cos(phase0));
-        const drop = length + rand() * 63 - 30;
-        const curl = rand() * 30;
-        strand(mesh, (t) => {
-          const arc = Math.sin(Math.PI * t);
-          const radius = (32 + curl * 0.42) * smooth6(t / 0.38);
-          return [
-            root[0] + tie * (1.2 * t - 0.2 * t * t) + radius * Math.cos(phase0 + 2 * t),
-            root[1] + drop * t - (hat2 ? 0 : 54) * arc,
-            root[2] - 55 * arc + radius * Math.sin(phase0 + 2 * t) + 58 * t * t
-          ];
-        }, width, width * 0.82, 1, phase0, 23, 10);
-      }
-    }
-  }
-
-  // studio/sculpt-hats.js
-  var TAU = Math.PI * 2;
-  var clamp17 = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-  var smooth7 = (t) => {
-    t = clamp17(t, 0, 1);
-    return t * t * (3 - 2 * t);
-  };
-  var styles2 = {
-    beanie: { top: 55, base: 193, rx: 147, rz: 150, round: 0.82, band: 38, frontDrop: 3 },
-    cap: {
-      top: 73,
-      base: 202,
-      rx: 150,
-      rz: 157,
-      round: 0.82,
-      band: 4,
-      frontDrop: 5,
-      brim: "front",
-      brimX: 13,
-      brimZ: 80,
-      brimY: 228,
-      pitch: -9
-    },
-    beret: { top: 78, base: 199, rx: 145, rz: 156, round: 0.61, band: 11, frontDrop: 15, tilt: 22 },
-    bucket: {
-      top: 79,
-      base: 180,
-      rx: 151,
-      rz: 149,
-      round: 0.88,
-      band: 5,
-      frontDrop: 4,
-      brim: "full",
-      brimX: 37,
-      brimZ: 49,
-      brimY: 234,
-      pitch: 6,
-      sag: 11
-    },
-    flatcap: {
-      top: 83,
-      base: 204,
-      rx: 145,
-      rz: 159,
-      round: 0.6,
-      band: 4,
-      frontDrop: 10,
-      forward: 14,
-      brim: "front",
-      brimX: 8,
-      brimZ: 57,
-      brimY: 222,
-      pitch: 7
-    },
-    fedora: {
-      top: 47,
-      base: 173,
-      rx: 151,
-      rz: 155,
-      round: 0.82,
-      band: 32,
-      frontDrop: 4,
-      brim: "full",
-      brimX: 50,
-      brimZ: 64,
-      brimY: 211,
-      pitch: 3,
-      sag: -13
-    }
-  };
-  function addHat(mesh, head, person = {}) {
-    const shape = styles2[person.hat];
-    if (!shape) return;
-    const apex = typeof head?.profile === "function" ? head.profile(95) : null;
-    const centerX = Number.isFinite(apex?.center) ? apex.center : 200;
-    const centerZ = Number.isFinite(apex?.front) ? apex.front + 3 : 0;
-    const top = shape.top;
-    const base = shape.base;
-    const rx = shape.rx;
-    const rz = shape.rz;
-    const topDepth = Math.max(0.06, shape.round);
-    const baseFrontDrop = shape.frontDrop;
-    function baseY(a) {
-      return base + baseFrontDrop * Math.max(0, Math.cos(a)) + (person.hat === "beret" ? 6 * Math.sin(a) : 0);
-    }
-    const crownEdgeWave = (a) => person.hat === "beanie" ? 1.2 * Math.sin(a * 24) : 0;
-    mesh.grid("hat", 96, 48, (u, v) => {
-      const a = u * TAU;
-      const theta = v * Math.PI * 0.5;
-      const sin = Math.sin(a), cos = Math.cos(a);
-      const dome = Math.pow(Math.sin(theta), topDepth);
-      const tailored = person.hat === "fedora" || person.hat === "bucket";
-      const radial = tailored ? v < 0.35 ? 0.84 * Math.sin(v / 0.35 * Math.PI * 0.5) : 0.84 + 0.16 * (v - 0.35) / 0.65 : dome;
-      const easeY = tailored ? v < 0.35 ? 0.13 * (v / 0.35) ** 3 : 0.13 + 0.87 * (v - 0.35) / 0.65 : 1 - Math.cos(theta);
-      const beretOffset = (shape.tilt ?? 0) * (1 - smooth7(v));
-      const forward = (shape.forward ?? 0) * (1 - smooth7(v));
-      const bell3 = Math.sin(Math.PI * v);
-      let extra = 0, height = 0;
-      if (person.hat === "fedora") {
-        height = 22 * Math.exp(-((radial * sin) ** 2 / 0.14 + radial ** 2 * 0.88)) * (1 - smooth7(v));
-        extra = -18 * bell3 * Math.exp(-((Math.abs(sin) - 0.54) ** 2) / 0.06) * Math.max(0, cos);
-      } else if (person.hat === "beret") {
-        extra = (37 + 12 * sin) * bell3;
-        height = 18 * sin * bell3;
-      } else if (person.hat === "flatcap") {
-        extra = (14 + 33 * Math.max(0, cos)) * bell3;
-        height = 25 * cos * bell3;
-      } else if (person.hat === "cap") {
-        extra = -2.2 * Math.pow(Math.cos(3 * a), 36) * bell3;
-      } else if (person.hat === "beanie") {
-        extra = bell3 * (2.5 * Math.sin(16 * a) + 3 * Math.sin(4 * a + 5 * v));
-      }
-      return [
-        centerX + beretOffset + (rx * radial + extra) * sin,
-        top + (baseY(a) - top) * easeY + crownEdgeWave(a) * smooth7((v - 0.79) / 0.21) + height,
-        centerZ + forward + (rz * radial + extra) * cos
-      ];
-    });
-    const bandHeight = shape.band;
-    mesh.grid("hat", 96, 8, (u, v) => {
-      const a = u * TAU;
-      const lower2 = smooth7(v);
-      const radiusWave = person.hat === "beanie" ? (8 + 1.8 * Math.sin(a * 40)) * smooth7(v * 6) : 2 * Math.sin(Math.PI * v);
-      return [
-        centerX + (rx + radiusWave) * Math.sin(a),
-        baseY(a) + crownEdgeWave(a) * (1 - lower2) + bandHeight * lower2,
-        centerZ + (rz + radiusWave) * Math.cos(a)
-      ];
-    });
-    mesh.grid("hat", 96, 4, (u, v) => {
-      const a = TAU * u;
-      const h = person.hat === "beanie" ? 8 + 1.8 * Math.sin(a * 40) : 0;
-      return [centerX + (rx + h - 45 * v) * Math.sin(a), baseY(a) + bandHeight - 5 * v, centerZ + (rz + h - 45 * v) * Math.cos(a)];
-    });
-    if (person.hat === "cap" || person.hat === "beret") oval(mesh, "hat", [centerX + (shape.tilt ?? 0), top, centerZ], [8, 6, 8], 14);
-    if (shape.brim) {
-      let brimPoint = function(u, v, underside = 0) {
-        const a = angleAt(u);
-        const f = Math.max(0, Math.cos(a));
-        const rX = rx + (shape.brimX ?? 0) * v;
-        const rZ = rz + (shape.brimZ ?? 0) * v;
-        const edgeY = shape.brimY + (shape.pitch ?? 0) * f + (shape.sag ?? 0) * Math.abs(Math.sin(a));
-        const billArch = person.hat === "cap" || person.hat === "flatcap" ? 3.2 * f * v * (1 - v) : 1.6 * f * v * (1 - v);
-        return [
-          centerX + rX * Math.sin(a),
-          baseY(a) + bandHeight + (edgeY - baseY(a) - bandHeight) * v + billArch + thickness * v * underside,
-          centerZ + rZ * Math.cos(a) + billArch * 0.42 - 0.5 * underside * v
-        ];
-      };
-      const frontOnly = shape.brim === "front";
-      const angleAt = (u) => frontOnly ? (u - 0.5) * 2.56 : u * TAU;
-      const thickness = person.hat === "cap" || person.hat === "flatcap" ? 3.2 : 2.8;
-      mesh.grid("hat", 96, 16, (u, v) => brimPoint(u, v, 0));
-      mesh.grid("hat", 96, 16, (u, v) => brimPoint(u, v, 1));
-      mesh.grid("hat", 96, 5, (u, v) => {
-        const topPoint = brimPoint(u, 1, 0), bottomPoint = brimPoint(u, 1, 1);
-        return topPoint.map((p, i) => p + (bottomPoint[i] - p) * v);
-      });
-      if (frontOnly) {
-        for (const end of [0, 1]) mesh.grid("hat", 5, 16, (u, v) => {
-          const topPoint = brimPoint(end, u, 0), bottomPoint = brimPoint(end, u, 1);
-          return topPoint.map((p, i) => p + (bottomPoint[i] - p) * v);
-        });
-      }
-    }
-  }
-
-  // studio/sculpt-glasses.js
-  var TAU2 = Math.PI * 2;
-  var clamp18 = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
-  var smooth8 = (t) => {
-    t = clamp18(t, 0, 1);
-    return t * t * (3 - 2 * t);
-  };
-  var unit3 = (v) => {
-    const n = Math.hypot(v[0], v[1], v[2]) || 1;
-    return [v[0] / n, v[1] / n, v[2] / n];
-  };
-  function addTube(mesh, curve, closed, radius, columns = 64, rows = 8) {
-    mesh.grid("frame", columns, rows, (u, v) => {
-      const t = u;
-      const eps = 1 / (columns * 4);
-      const before = closed ? (t - eps + 1) % 1 : Math.max(0, t - eps);
-      const after = closed ? (t + eps) % 1 : Math.min(1, t + eps);
-      const p = curve(t), a = curve(before), b = curve(after);
-      const tangent = unit3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-      let normal = unit3([-tangent[1], tangent[0], 0]);
-      if (Math.hypot(normal[0], normal[1]) < 0.1) normal = [1, 0, 0];
-      const binormal = unit3([
-        tangent[1] * normal[2] - tangent[2] * normal[1],
-        tangent[2] * normal[0] - tangent[0] * normal[2],
-        tangent[0] * normal[1] - tangent[1] * normal[0]
-      ]);
-      const phi = v * TAU2;
-      const r = radius * (1 + 0.045 * Math.cos(phi * 3));
-      const cn = Math.cos(phi) * r, cb = Math.sin(phi) * r;
-      return [
-        p[0] + normal[0] * cn + binormal[0] * cb,
-        p[1] + normal[1] * cn + binormal[1] * cb,
-        p[2] + normal[2] * cn + binormal[2] * cb
-      ];
-    });
-  }
-  function addGlasses2(mesh, head, person = {}) {
-    const raw = person.glasses;
-    const style = typeof raw === "string" ? raw : raw?.id;
-    if (!raw || !style || style === "none") return;
-    const anchors = head?.eyes;
-    if (!Array.isArray(anchors) || anchors.length !== 2 || typeof head.depth !== "function" || typeof head.profile !== "function") return;
-    const { rx, ry, stroke } = spectacleFit(person);
-    const corner = style === "square" ? 0.39 : 1;
-    let bridgeZ = head.depth(200, (anchors[0].y + anchors[1].y) * 0.5) + 9;
-    const plane = (x) => bridgeZ - 11e-4 * (x - 200) ** 2;
-    const lensCenterY = (anchors[0].y + anchors[1].y) * 0.5 + 1;
-    function lensPoint(anchor, t) {
-      const a = t * TAU2;
-      const sx = Math.cos(a), sy = Math.sin(a);
-      const x = anchor.x + rx * Math.sign(sx) * Math.pow(Math.abs(sx), corner);
-      const y = lensCenterY + ry * Math.sign(sy) * Math.pow(Math.abs(sy), corner);
-      return [x, y, plane(x)];
-    }
-    let clearance = 0;
-    for (const anchor of anchors) for (let i = 0; i < 72; i++) {
-      const [x, y, z] = lensPoint(anchor, i / 72);
-      const lift = 13 * smooth8((y - lensCenterY + 3) / 29);
-      clearance = Math.max(clearance, head.depth(x, y) + stroke / 2 + lift + 2 - z);
-    }
-    bridgeZ += clearance;
-    for (const anchor of anchors) {
-      addTube(mesh, (t) => lensPoint(anchor, t), true, stroke / 2, 72, 8);
-    }
-    const left = anchors[0], right = anchors[1];
-    const lx = left.x + rx, rxInner = right.x - rx;
-    const bridgeY = lensCenterY;
-    addTube(mesh, (t) => {
-      const x = lx + (rxInner - lx) * t;
-      const arch = Math.sin(Math.PI * t);
-      const y = bridgeY - 6 * arch;
-      return [x, y, plane(x) + 2.6 * arch];
-    }, false, 2.1, 30, 8);
-    for (const anchor of anchors) {
-      const sign = anchor.sign ?? (anchor === left ? -1 : 1);
-      const startX = anchor.x + sign * rx;
-      const startY = lensCenterY;
-      const startZ = plane(startX);
-      const side = head.profile(startY);
-      const endX = side.center + sign * (side.width + 2);
-      const endY = startY - 3.5;
-      const endSide = head.profile(endY);
-      const endZ = endSide.side + 8;
-      addTube(mesh, (t) => {
-        const ease2 = smooth8(t);
-        const x = startX + (endX - startX) * (1 - (1 - t) ** 3);
-        const y = startY - 2.4 * Math.sin(Math.PI * t) - 3.5 * t;
-        const desired = startZ + (endZ - startZ) * ease2;
-        const z = Math.max(desired, head.depth(x, y) + 5.5 * (1 - ease2) + 2.5 * ease2);
-        return [x, y, z];
-      }, false, 1.65, 36, 7);
-    }
-  }
-
-  // studio/sculpt-scene.js
-  var round = Math.round;
+  // studio/render/webgl/sculpt-scene.js
   var defaultView = Object.freeze({
     yaw: 0,
     pitch: 0,
@@ -8429,70 +8614,34 @@ void main(){
     beard: "auto",
     clay: false
   });
-  function webglTarget(canvas) {
-    const gpu = renderer(canvas), mesh = meshBuffer(), skin = skinSurface();
-    let head, lastActor, lastExtras, previousShape, previousFace;
+  function webglTarget(canvas, { onRebuild } = {}) {
+    const gpu = renderer(canvas);
+    const prepare2 = portraitGeometry(gpu.upload, onRebuild);
     const edges = new Float32Array(4 * (LIP_SEGMENTS + 1));
     const lids = new Float32Array(17 * 4);
     let person, lastState;
     const draw = ({ person: source, pose }, view = {}) => {
       const state = { ...defaultView, hairSwing: pose.hairSwing, ...view };
-      const actorDirty = lastActor !== source || lastExtras !== state.extras;
-      if (actorDirty) person = portraitInput(source);
-      let featuresDirty = actorDirty;
+      const geometry = prepare2(source, pose, state);
+      const { head, orbits, contours: contours2 } = geometry;
+      person = geometry.person;
       state.nod = pose.nod ?? 0;
       state.breath = pose.breath ?? 0;
-      const planes = { ...pose, brow: round((pose.brow ?? 0) * 0.5) * 2 };
-      const shape = ["jaw", "open", "smile", "brow", "asym", "worry", "cheek", "cheekL", "cheekR", "cornerL", "cornerR"].map((k) => planes[k] ?? 0).join("/");
-      const face = JSON.stringify(pose);
-      if (actorDirty) {
-        mesh.clear();
-        addBust(mesh, person);
-        gpu.upload(0, mesh);
-      }
-      if (actorDirty || shape !== previousShape) {
-        head = makeHead(person, planes);
-        skin.rebuild(head);
-        gpu.upload(1, skin.mesh);
-        head = Object.assign(Object.create(head), { depth: skin.depth });
-        featuresDirty = true;
-        previousShape = shape;
-      }
-      if (actorDirty) {
-        const rest = makeHead(person);
-        mesh.clear();
-        addHair(mesh, rest, person, state.extras && person.hat);
-        gpu.upload(3, mesh);
-        mesh.clear();
-        addGlasses2(mesh, rest, person);
-        addHat(mesh, rest, person);
-        gpu.upload(4, mesh);
-      }
-      if (featuresDirty || face !== previousFace) {
-        mesh.clear();
-        addEyes(mesh, head, person, pose);
-        addFeatures(mesh, head, person, pose);
-        gpu.upload(2, mesh);
-        previousFace = face;
-      }
-      lastActor = source;
-      lastExtras = state.extras;
       state.eyeCenters = head.eyes.flatMap((eye2) => [eye2.x, eye2.y]);
       state.lids = lids;
-      state.gaze = head.eyes.flatMap((anchor, index) => {
-        const orbit = orbitFrame(head, anchor, person, pose);
+      state.gaze = orbits.flatMap((orbit, index) => {
         state.eyeWidth = orbit.width;
         for (let i = 0; i <= 16; i++) lids.set(orbit.bounds(i / 8 - 1), 4 * i + index * 2);
         return orbit.offset;
       });
-      const { lip, offset, half, bounds: bounds2 } = lipContours(head, person, pose);
+      const { lip, offset, half, bounds: bounds2 } = contours2;
       state.noseTip = [head.nose.x, head.nose.y, head.nose.width, head.nose.length];
       for (let i = 0; i <= LIP_SEGMENTS; i++) {
-        const { top, bottom, upper: upper2, lower: lower2 } = bounds2(i / LIP_SEGMENTS);
+        const { top, bottom, upper: upper3, lower: lower3 } = bounds2(i / LIP_SEGMENTS);
         edges[i * 4] = top;
         edges[i * 4 + 1] = bottom;
-        edges[i * 4 + 2] = top - upper2;
-        edges[i * 4 + 3] = bottom + lower2;
+        edges[i * 4 + 2] = top - upper3;
+        edges[i * 4 + 3] = bottom + lower3;
       }
       state.edges = edges;
       state.lips = [half, edges[LIP_SEGMENTS * 2], edges[LIP_SEGMENTS * 2 + 1], (lip.left + lip.right) * 0.5 + offset];
@@ -8500,10 +8649,728 @@ void main(){
       gpu.draw(person, state);
       lastState = state;
     };
-    draw.readGuide = (size3, samples) => gpu.readGuide(person, lastState, size3, samples);
-    draw.readDepth = (size3) => draw.readGuide(size3, 1).depth;
-    draw.dispose = () => canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
+    draw.readGuide = (size3, samples, planes) => gpu.readGuide(person, lastState, size3, samples, planes);
+    draw.readDepth = (size3) => draw.readGuide(size3, 1, { kinds: false }).depth;
+    draw.memoryUsage = gpu.memoryUsage;
+    draw.dispose = gpu.dispose;
     return draw;
+  }
+
+  // studio/render/portrait-source.js
+  async function vectorKinds(snapshot, side) {
+    const image = await svgImage(snapshot);
+    const ctx = surface(side).getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(image, 0, 0, side, side);
+    const data = ctx.getImageData(0, 0, side, side).data;
+    const kinds = new Uint8Array(side * side);
+    for (let i = 0; i < kinds.length; i++) kinds[i] = Math.round(data[i * 4 + 2] / 12);
+    return kinds;
+  }
+  function portraitSource(draw, canvas, size3, samples, { guided, depth }) {
+    if (canvas) {
+      const guide = guided || depth ? draw.readGuide(size3, samples, { depth, kinds: guided }) : null;
+      return { source: canvas, kinds: guide?.kinds, depth: guide?.depth };
+    }
+    const side = size3 * samples;
+    return Promise.all([svgImage(draw.snapshot(800)), guided ? vectorKinds(draw.guide(side), side) : null]).then(([source, kinds]) => ({ source, kinds }));
+  }
+
+  // studio/render/portrait-tile.js
+  var tileRegions = /* @__PURE__ */ new WeakMap();
+  function processPortraitTile({ source, kinds, depth }, size3, samples, fx, guided, anchor, baseline) {
+    const tile = raster(source, size3);
+    const context = tile.getContext("2d");
+    const pixels = context.getImageData(0, 0, size3, size3);
+    const features = guided ? featureMap2(kinds, size3, samples) : null;
+    const raw = baseline || anchor ? pixels.data.slice() : null;
+    processPixels2(pixels, fx, depth, features);
+    if (baseline) return { raw, printed: pixels.data, parts: features.regions };
+    if (anchor) stabilize2(raw, pixels.data, features.regions, anchor, fx.stability, size3);
+    context.putImageData(pixels, 0, 0);
+    if (features) tileRegions.set(tile, features.regions);
+    return tile;
+  }
+
+  // studio/render/post-portrait.js
+  function capture(draw, canvas, size3, fx, reference = null, baseline = false) {
+    const guided = fx.features > 0 || fx.stability > 0;
+    const samples = guided ? sampleCount(size3) : 1;
+    const source = portraitSource(draw, canvas, size3, samples, { guided, depth: Boolean(fx.depth && fx.edges) });
+    const finish = (pixels, anchor) => processPortraitTile(pixels, size3, samples, fx, guided, anchor, baseline);
+    if (canvas) return finish(source, reference);
+    return Promise.all([source, reference]).then(([pixels, anchor]) => finish(pixels, anchor));
+  }
+  var references = /* @__PURE__ */ new WeakMap();
+  function printKey(size3, fx) {
+    const entries = Object.keys(fx).sort().map((key) => [key, fx[key]]);
+    return JSON.stringify([size3, entries]);
+  }
+  function drawPortrait(draw, canvas, frame3, view, options2, crop) {
+    function paint(sample, settings) {
+      const svg = draw(sample, settings);
+      if (svg && crop) svg.setAttribute("viewBox", crop);
+      return svg;
+    }
+    if (options2?.fx.stability > 0) {
+      const { size: size3, fx } = options2, { person } = frame3;
+      const { playing, hairSwing: hairSwing2, ...fixed } = view;
+      const print = printKey(size3, fx);
+      const key = JSON.stringify([print, crop, fixed]);
+      const cached = references.get(draw);
+      if (cached?.person !== person || cached.key !== key) {
+        paint({ person, pose: samplePerformance(person) }, fixed);
+        const image = capture(draw, canvas, size3, fx, null, true);
+        const reference = { person, key, print, image };
+        references.set(draw, reference);
+        if (!canvas) image.catch(() => {
+          if (references.get(draw) === reference) references.delete(draw);
+        });
+      }
+    } else references.delete(draw);
+    return paint(frame3, view);
+  }
+  function portraitTile(draw, canvas, size3, fx) {
+    const cached = fx.stability > 0 ? references.get(draw) : null;
+    const anchor = cached && cached.print === printKey(size3, fx) ? cached.image : null;
+    return capture(draw, canvas, size3, fx, anchor);
+  }
+
+  // studio/render/player-targets.js
+  function frameView(renderer2, camera, style, playing) {
+    if (renderer2 === "webgl") return { ...lightAngles(style.light), ...camera };
+    return playing === void 0 ? { ...camera, style } : { ...camera, style, playing };
+  }
+  function mountPlayerTarget(renderer2, host, size3, camera) {
+    let canvas;
+    let target2;
+    if (renderer2 === "webgl") {
+      canvas = document.createElement("canvas");
+      canvas.width = canvas.height = size3;
+      canvas.style.cssText = "display:block;width:100%;height:auto";
+      target2 = webglTarget(canvas);
+      host.replaceChildren(canvas);
+    } else {
+      target2 = svgTarget(host);
+    }
+    return {
+      draw(frame3, style, playing = false) {
+        target2(frame3, frameView(renderer2, camera, style, playing));
+      },
+      snapshot() {
+        return canvas ? canvas.toDataURL("image/png") : target2.snapshot();
+      },
+      tile(frame3, style, meta) {
+        const { size: size4, fx } = meta;
+        if (Object.keys(fx).length) {
+          drawPortrait(target2, canvas, frame3, frameView(renderer2, camera, style), meta);
+          return portraitTile(target2, canvas, size4, fx);
+        }
+        target2(frame3, frameView(renderer2, camera, style, false));
+        return canvas ? raster(canvas, size4) : svgRaster(target2.snapshot(size4), size4);
+      },
+      dispose() {
+        target2.dispose?.();
+      }
+    };
+  }
+
+  // studio/core/pixel/post-profiles.js
+  var fxProfiles = {
+    vga: {
+      name: "VGA ’92",
+      size: 128,
+      hint: "Przygodówka PC. Ciepła skóra i delikatny raster w półcieniach.",
+      fx: { palette: "vga", dither: "bayer", amount: 70, contrast: 9, saturation: 12, edges: 75, depth: true, alpha: 128, stability: 80, features: 62 }
+    },
+    amiga: {
+      name: "Amiga ’91",
+      size: 96,
+      hint: "16 kolorów. Miedziane światło, fioletowe cienie i wyraźna kratka.",
+      fx: { palette: "amiga", dither: "bayer2", amount: 96, contrast: 13, saturation: 22, edges: 85, depth: true, alpha: 128, stability: 85, features: 78 }
+    },
+    psx: {
+      name: "PSX ’95",
+      size: 192,
+      hint: "Kolor 15-bitowy. Macierz PSX 4 × 4 zostawia drobne ziarno na gładkich powierzchniach.",
+      fx: { palette: "none", levels: 32, dither: "psx", amount: 100, contrast: 12, saturation: 14, edges: 28, depth: true, alpha: 128, stability: 45, features: 25 }
+    },
+    neon: {
+      name: "Neon ’97",
+      size: 128,
+      hint: "Nocne światło. Róż i turkus ze stałym ziarnem bez regularnej siatki.",
+      fx: { palette: "neon", dither: "blue", amount: 85, contrast: 14, saturation: 24, edges: 80, depth: true, alpha: 128, stability: 75, features: 67 }
+    },
+    lcd: {
+      name: "LCD · 4 tony",
+      size: 64,
+      hint: "Cztery odcienie zieleni i mocne kontury na małym ekranie.",
+      fx: { palette: "handheld", dither: "bayer", amount: 72, contrast: 20, saturation: -100, edges: 95, depth: true, alpha: 128, stability: 92, features: 95 }
+    },
+    ink: {
+      name: "Tusz · 1 bit",
+      size: 128,
+      hint: "Dwa kolory. Atkinson daje mocne plamy tuszu. Najlepszy do pojedynczych klatek.",
+      fx: { palette: "ink", dither: "atkinson", amount: 100, contrast: 8, saturation: -100, edges: 65, depth: true, alpha: 128, stability: 90, features: 84 }
+    }
+  };
+
+  // studio/core/character/human-appearance.js
+  function freezeTree(value) {
+    if (value && typeof value === "object") {
+      for (const child of Object.values(value)) freezeTree(child);
+      Object.freeze(value);
+    }
+    return value;
+  }
+  function resolvePerson(person, id = person.id, actorIndex = person.actorIndex) {
+    if (typeof id !== "string" || !id.trim()) throw new TypeError("Expected a stable actor id");
+    if (!Number.isInteger(actorIndex) || actorIndex < 0) throw new RangeError("Invalid actor index");
+    const identity = person.identity ?? identityFor(id);
+    const hair3 = randomSource("hair3d/" + identity.phase);
+    const hairPhase = hair3() * (2 * Math.PI);
+    const partSide = hair3() > 0.5 ? 1 : -1;
+    const { face, gender, build = "athletic", stature = "average", top = "#48667b" } = person;
+    const appearance = {
+      cut: person.cut ?? person.hair,
+      partSide,
+      hairPhase,
+      beard: person.beard ?? null,
+      glasses: person.glasses ?? null,
+      hat: person.hat ?? null,
+      freckles: face.miscLine?.id === "freckles1",
+      build,
+      stature,
+      outfit: person.outfit ?? (gender === "female" ? build === "slim" ? "v" : "scoop" : "crew"),
+      skin: person.skin ?? face.body?.color,
+      hairColor: person.hairColor ?? face.hair?.color,
+      irisColor: person.irisColor ?? "#50392d",
+      hatColor: person.hatColor ?? top,
+      top,
+      accent: person.accent ?? "#c6b79f"
+    };
+    const resolved = { ...person, id, actorIndex, identity, appearance };
+    resolved.anatomy = anatomyFor(resolved);
+    return freezeTree(JSON.parse(JSON.stringify(resolved)));
+  }
+
+  // studio/core/character/npc-faces.json
+  var npc_faces_default = [
+    {
+      fatness: 0.34,
+      teamColors: [
+        "#89bfd3",
+        "#7a1319",
+        "#07364f"
+      ],
+      hairBg: {
+        id: "none"
+      },
+      body: {
+        id: "body",
+        color: "#f0c5a3",
+        size: 0.96
+      },
+      jersey: {
+        id: "baseball"
+      },
+      ear: {
+        id: "ear1",
+        size: 0.57
+      },
+      head: {
+        id: "head17",
+        shave: "rgba(0,0,0,0)"
+      },
+      eyeLine: {
+        id: "none"
+      },
+      smileLine: {
+        id: "none",
+        size: 0.58
+      },
+      miscLine: {
+        id: "none"
+      },
+      facialHair: {
+        id: "none"
+      },
+      eye: {
+        id: "eye13",
+        angle: 1,
+        size: 0.88
+      },
+      eyebrow: {
+        id: "eyebrow1",
+        angle: 2
+      },
+      hair: {
+        id: "bald",
+        color: "#272421",
+        flip: true
+      },
+      mouth: {
+        id: "mouth3",
+        flip: false
+      },
+      nose: {
+        id: "nose2",
+        size: 0.9,
+        flip: false
+      },
+      glasses: {
+        id: "none"
+      },
+      accessories: {
+        id: "none"
+      }
+    },
+    {
+      fatness: 0.42,
+      teamColors: [
+        "#89bfd3",
+        "#7a1319",
+        "#07364f"
+      ],
+      hairBg: {
+        id: "none"
+      },
+      body: {
+        id: "body4",
+        color: "#fedac7",
+        size: 0.91
+      },
+      jersey: {
+        id: "baseball"
+      },
+      ear: {
+        id: "ear2",
+        size: 0.98
+      },
+      head: {
+        id: "female1",
+        shave: "rgba(0,0,0,0)"
+      },
+      eyeLine: {
+        id: "none"
+      },
+      smileLine: {
+        id: "none",
+        size: 0.5
+      },
+      miscLine: {
+        id: "freckles1"
+      },
+      facialHair: {
+        id: "none"
+      },
+      eye: {
+        id: "female7",
+        angle: 0,
+        size: 0.88
+      },
+      eyebrow: {
+        id: "female10",
+        angle: 3
+      },
+      hair: {
+        id: "female4",
+        color: "#272421",
+        flip: true
+      },
+      mouth: {
+        id: "smile3",
+        flip: false
+      },
+      nose: {
+        id: "nose2",
+        size: 0.78,
+        flip: false
+      },
+      glasses: {
+        id: "none"
+      },
+      accessories: {
+        id: "none"
+      }
+    },
+    {
+      fatness: 0.76,
+      teamColors: [
+        "#89bfd3",
+        "#7a1319",
+        "#07364f"
+      ],
+      hairBg: {
+        id: "none"
+      },
+      body: {
+        id: "body4",
+        color: "#5c3937",
+        size: 1.1
+      },
+      jersey: {
+        id: "baseball"
+      },
+      ear: {
+        id: "ear1",
+        size: 1.18
+      },
+      head: {
+        id: "head7",
+        shave: "rgba(0,0,0,0)"
+      },
+      eyeLine: {
+        id: "none"
+      },
+      smileLine: {
+        id: "none",
+        size: 1.66
+      },
+      miscLine: {
+        id: "none"
+      },
+      facialHair: {
+        id: "none"
+      },
+      eye: {
+        id: "eye9",
+        angle: 3,
+        size: 0.88
+      },
+      eyebrow: {
+        id: "eyebrow7",
+        angle: -3
+      },
+      hair: {
+        id: "afro2",
+        color: "#272421",
+        flip: true
+      },
+      mouth: {
+        id: "mouth2",
+        flip: true
+      },
+      nose: {
+        id: "nose3",
+        size: 1,
+        flip: false
+      },
+      glasses: {
+        id: "none"
+      },
+      accessories: {
+        id: "none"
+      }
+    },
+    {
+      fatness: 0.28,
+      teamColors: [
+        "#89bfd3",
+        "#7a1319",
+        "#07364f"
+      ],
+      hairBg: {
+        id: "none"
+      },
+      body: {
+        id: "body",
+        color: "#eab687",
+        size: 0.86
+      },
+      jersey: {
+        id: "baseball"
+      },
+      ear: {
+        id: "ear1",
+        size: 0.79
+      },
+      head: {
+        id: "head13",
+        shave: "rgba(0,0,0,0)"
+      },
+      eyeLine: {
+        id: "none"
+      },
+      smileLine: {
+        id: "none",
+        size: 1.33
+      },
+      miscLine: {
+        id: "freckles1"
+      },
+      facialHair: {
+        id: "none"
+      },
+      eye: {
+        id: "female6",
+        angle: -1,
+        size: 0.88
+      },
+      eyebrow: {
+        id: "eyebrow20",
+        angle: -2
+      },
+      hair: {
+        id: "afro2",
+        color: "#0f0902",
+        flip: true
+      },
+      mouth: {
+        id: "smile3",
+        flip: false
+      },
+      nose: {
+        id: "nose2",
+        size: 0.75,
+        flip: false
+      },
+      glasses: {
+        id: "none"
+      },
+      accessories: {
+        id: "none"
+      }
+    }
+  ];
+
+  // studio/core/character/portrait-people.js
+  var cast = [
+    { id: "Marek", name: "Marek", gender: "male", hair: "crop", hairColor: "#735337", skin: "#eab98f", top: "#48667b", build: "slim", stature: "tall" },
+    { id: "Marta", name: "Marta", gender: "female", hair: "bob", hairColor: "#302320", skin: "#f6d2b4", top: "#873f43", build: "athletic", stature: "average" },
+    { id: "Robert", name: "Robert", gender: "male", hair: "buzz", hairColor: "#222020", skin: "#b8764a", top: "#646d43", build: "stocky", stature: "average" },
+    { id: "Ania", name: "Ania", gender: "female", hair: "ponytail", hairColor: "#8b432d", skin: "#d69a6b", top: "#77598c", build: "slim", stature: "short" }
+  ];
+  var actors = cast.map((person, index) => resolvePerson({ ...person, face: npc_faces_default[index] }, person.id, index));
+
+  // studio/core/character/portrait-cast.js
+  var IRIS_PALETTE = Object.freeze([
+    "#493126",
+    "#63432f",
+    "#77533b",
+    "#8a6244",
+    "#3e2b24",
+    "#51402b",
+    "#6e5933",
+    "#897141",
+    "#a1844e",
+    "#544a35",
+    "#46533a",
+    "#596b42",
+    "#718250",
+    "#85885b",
+    "#445c58",
+    "#52736d",
+    "#63827a",
+    "#526b85",
+    "#6f8494",
+    "#798078"
+  ]);
+  var outfits2 = Object.keys(outfits);
+  var colors2 = [
+    ["#384f68", "#d7b983"],
+    ["#843c48", "#edd4af"],
+    ["#436457", "#d1c488"],
+    ["#67547a", "#c8bad1"],
+    ["#a25532", "#eedcc0"],
+    ["#405563", "#97bec3"],
+    ["#b08444", "#423035"],
+    ["#56543d", "#d8d1b3"],
+    ["#3b3948", "#b96c61"],
+    ["#397178", "#dedcc6"],
+    ["#794f42", "#e5b075"],
+    ["#766966", "#e4d7b8"]
+  ];
+  var hairColors = ["#35251f", "#825236", "#4e3427", "#aa693e", "#b7905b", "#282026", "#773b2c", "#625049", "#c3a472"];
+  function personById(people, id) {
+    return people.find((person) => person.id === id);
+  }
+  function galleryPlan(seed) {
+    const random = randomSource(seed);
+    const draws = Array.from({ length: 78 }, random);
+    function shuffle(offset, items) {
+      const list = [...items];
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(draws[offset++] * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    }
+    const iris3 = shuffle(0, IRIS_PALETTE);
+    const headwear = [];
+    const firstHat = Math.floor(draws[24] * 3);
+    shuffle(19, Object.keys(hats)).forEach((hat3, i) => {
+      headwear[firstHat + 3 * i] = hat3;
+    });
+    const wardrobe = shuffle(25, outfits2);
+    const palette3 = shuffle(32, colors2);
+    const cuts2 = {
+      male: shuffle(43, ["crop", "buzz", "waves", "curls", "sidepart", "pixie", "crop", "buzz", "sidepart", "waves"]),
+      female: shuffle(52, ["bob", "ponytail", "waves", "curls", "long", "bun", "pixie", "long", "bob", "ponytail"])
+    };
+    const specs = shuffle(61, ["round", "square", "oval", "round", "square"]).reverse();
+    const framesAt = shuffle(65, [0, 1, 2, 3]).concat(Math.floor(draws[68] * 4));
+    const beards = shuffle(69, ["stubble", "beard", "goatee", null, null, null, null, null, null, null]);
+    return Array.from({ length: 20 }, (_, actorIndex) => {
+      const gender = actorIndex % 2 === 0 ? "male" : "female";
+      const slot = Math.floor(actorIndex / 2);
+      const group = Math.floor(actorIndex / 4);
+      const shift = [0, 3, 5][Math.floor(actorIndex / outfits2.length)];
+      const beard = gender === "male" ? beards[slot] : null;
+      const [base, skin, hair3, hatColor] = Array.from({ length: 4 }, random);
+      const darkHair = beard ? random() : null;
+      const [head, nose, eyebrow, fatness, eyeSize, noseSize] = Array.from({ length: 6 }, random);
+      return {
+        actorIndex,
+        id: seed + "/" + actorIndex,
+        gender,
+        cut: cuts2[gender][slot],
+        beard,
+        hat: headwear[actorIndex],
+        glasses: actorIndex % 4 === framesAt[group] ? specs[group] : null,
+        outfit: wardrobe[(actorIndex + shift) % outfits2.length],
+        colors: palette3[actorIndex < colors2.length ? actorIndex : actorIndex - colors2.length + 3],
+        irisColor: iris3[actorIndex],
+        base,
+        skin,
+        hair: hair3,
+        hatColor,
+        darkHair,
+        head,
+        nose,
+        eyebrow,
+        fatness,
+        eyeSize,
+        noseSize
+      };
+    });
+  }
+  var pick = (pool, draw) => pool[Math.floor(draw * pool.length)];
+  var size2 = (draw, min, max) => Math.round((min + draw * (max - min)) * 100) / 100;
+  function variants(cast2, seed) {
+    if (typeof seed !== "string" || !seed.trim()) throw new TypeError("seed must be a nonempty string");
+    if (!Array.isArray(cast2) || cast2.length < 2) throw new TypeError("cast must include male and female prototypes");
+    const presets2 = [...cast2].sort((a, b) => {
+      const order = (a.actorIndex ?? Infinity) - (b.actorIndex ?? Infinity);
+      if (order) return order;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    const pools = {
+      male: presets2.filter((person) => person?.gender === "male"),
+      female: presets2.filter((person) => person?.gender === "female")
+    };
+    if (!pools.male.length || !pools.female.length) throw new TypeError("cast must include both male and female prototypes");
+    return galleryPlan(seed).map((plan) => {
+      const { actorIndex, gender, cut } = plan;
+      const base = pick(pools[gender], plan.base);
+      const face = {
+        ...base.face,
+        head: pick(presets2, plan.head).face.head,
+        nose: { ...pick(presets2, plan.nose).face.nose, size: size2(plan.noseSize, 0.72, 1.08) },
+        eyebrow: pick(presets2, plan.eyebrow).face.eyebrow,
+        fatness: size2(plan.fatness, 0.2, 0.76),
+        eye: { ...base.face.eye, size: size2(plan.eyeSize, 0.82, 1.02) }
+      };
+      const customCut = !["crop", "buzz", "bob", "ponytail"].includes(cut);
+      return resolvePerson({
+        ...base,
+        face,
+        identity: void 0,
+        name: "NPC " + String(actorIndex + 1).padStart(2, "0"),
+        skin: pick(presets2, plan.skin).skin,
+        cut: customCut ? cut : void 0,
+        hair: customCut ? "crop" : cut,
+        hairColor: plan.beard ? pick(hairColors.slice(0, 4), plan.darkHair) : pick(hairColors, plan.hair),
+        outfit: plan.outfit,
+        top: plan.colors[0],
+        accent: plan.colors[1],
+        hat: plan.hat,
+        hatColor: pick(colors2, plan.hatColor)[0],
+        glasses: plan.glasses,
+        beard: plan.beard,
+        irisColor: plan.irisColor
+      }, plan.id, actorIndex);
+    });
+  }
+
+  // studio/render/webgl/geometry-record.js
+  function geometryRecord(frame3, { extras = true, clay = false, hair: hair3 = true, beard = "auto" } = {}) {
+    const parts = [];
+    let skinGrid;
+    const prepare2 = portraitGeometry((part, mesh) => {
+      if (part === 1) skinGrid = mesh.skinGrid;
+      parts[part] = {
+        vertices: mesh.vertices.slice(),
+        indices: mesh.indices.slice(),
+        flexibility: part === 3 ? mesh.flexibility.slice() : new Float32Array()
+      };
+    });
+    const { head, person, orbits, contours: contours2 } = prepare2(frame3.person, frame3.pose, { extras });
+    const { half, bounds: bounds2 } = contours2;
+    const mouth3 = Array.from({ length: LIP_SEGMENTS + 1 }, (_, i) => bounds2(i / LIP_SEGMENTS));
+    const colors3 = materialColors(person, clay);
+    const size3 = 16 + 3 * colors3.length + 4 + (9 + 2 * 37 + 3 + 2 * mouth3.length) * 4 + 4 + mouth3.length * 8 + parts.reduce((sum, p) => sum + 12 + p.vertices.byteLength + p.indices.byteLength + p.flexibility.byteLength, 0);
+    const bytes = new Uint8Array(size3);
+    const view = new DataView(bytes.buffer);
+    bytes.set([80, 67, 71, 69]);
+    view.setUint16(4, 5, true);
+    view.setUint16(6, parts.length, true);
+    let offset = 8;
+    const u32 = (value) => {
+      view.setUint32(offset, value, true);
+      offset += 4;
+    };
+    const f32 = (value) => {
+      view.setFloat32(offset, value, true);
+      offset += 4;
+    };
+    for (const { vertices, indices, flexibility } of parts) {
+      u32(vertices.length / 7);
+      u32(indices.length);
+      u32(flexibility.length);
+      for (const v of vertices) f32(v);
+      for (const i of indices) u32(i);
+      for (const w of flexibility) f32(w);
+    }
+    f32(half);
+    u32(mouth3.length);
+    for (const { top, bottom } of mouth3) {
+      f32(top);
+      f32(bottom);
+    }
+    for (const color of colors3) for (const channel of color) bytes[offset++] = Math.round(channel * 255);
+    bytes[offset++] = outfits[person.outfit]?.shading ?? 0;
+    bytes[offset++] = { fedora: 1, beanie: 2, cap: 3, bucket: 4 }[person.hat] ?? 0;
+    bytes[offset++] = Number(clay);
+    bytes[offset++] = Number(person.appearance?.freckles ?? person.face.miscLine?.id === "freckles1");
+    for (const eye2 of head.eyes) {
+      f32(eye2.x);
+      f32(eye2.y);
+    }
+    f32(head.nose.x);
+    f32(head.nose.y);
+    f32(head.nose.width);
+    f32(head.nose.length);
+    f32(person.identity.phase);
+    for (const orbit of orbits) {
+      f32(orbit.offset[0]);
+      f32(orbit.offset[1]);
+      f32(orbit.width);
+      for (let i = 0; i <= 16; i++) {
+        const [top, bottom] = orbit.bounds(i / 8 - 1);
+        f32(top);
+        f32(bottom);
+      }
+    }
+    const beardStyle = beard === "auto" ? hair3 ? person.beard : null : beard;
+    u32({ beard: 1, goatee: 2, stubble: 3 }[beardStyle] ?? 0);
+    u32(skinGrid[0]);
+    f32(skinGrid[1]);
+    f32(skinGrid[2]);
+    for (const { top, bottom, upper: upper3, lower: lower3 } of mouth3) {
+      f32(top - upper3);
+      f32(bottom + lower3);
+    }
+    return bytes;
   }
 
   // studio/portrait-player.js
@@ -8530,41 +9397,29 @@ void main(){
     const initialLight = light === void 0 ? base.light : select(LIGHTS, light, "light");
     if (!person?.appearance || !person?.anatomy || !person?.identity) throw new TypeError("Expected a resolved person");
     if (!["svg", "webgl"].includes(renderer2)) throw new RangeError("Unknown portrait renderer");
-    const is3D = renderer2 === "webgl";
     const camera = { ...view };
     let lastFrame, lastPlaying;
-    function mount(host, size3) {
-      if (!is3D) return { draw: svgTarget(host) };
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = size3;
-      canvas.style.cssText = "display:block;width:100%;height:auto";
-      const draw2 = webglTarget(canvas);
-      host.replaceChildren(canvas);
-      return { draw: draw2, canvas };
-    }
-    const live = mount(target2, 800);
+    const live = mountPlayerTarget(renderer2, target2, 800, camera);
     let currentStyle = { ...base, light: initialLight };
-    let scene;
+    let sampler, currentRecord;
     function setScene(settings) {
-      scene = createScene(settings);
-      return scene.duration;
+      const record = saveScene(settings);
+      const next = prepareScene(person, record);
+      sampler?.dispose();
+      sampler = next;
+      currentRecord = record;
+      return createScene(record).duration;
     }
-    function draw(output, frame2, style2, playing = false) {
-      if (!is3D) return output.draw(frame2, { ...camera, style: style2, playing });
-      output.draw(frame2, { ...lightAngles(style2.light), ...camera });
-    }
-    function renderFrame(frame2, playing = false) {
-      draw(live, frame2, currentStyle, playing);
-      lastFrame = frame2;
+    function renderFrame(frame3, playing = false) {
+      if (frame3 && Object.hasOwn(frame3, "version")) frame3 = loadFrame(frame3);
+      live.draw(frame3, currentStyle, playing);
+      lastFrame = frame3;
       lastPlaying = playing;
     }
     function render(timeMs, playing = false, { stepMs = 0 } = {}) {
-      const frame2 = sampleFrame(person, scene, timeMs, { stepMs });
-      renderFrame(frame2, playing);
-      return frame2;
-    }
-    function snapshot() {
-      return is3D ? live.canvas.toDataURL("image/png") : live.draw.snapshot();
+      const frame3 = sampler.sample(timeMs, { stepMs });
+      renderFrame(frame3, playing);
+      return frame3;
     }
     async function bake(options2 = {}) {
       const meta = sheetPlan(options2);
@@ -8572,25 +9427,22 @@ void main(){
       const stage = document.createElement("div");
       stage.style.cssText = "position:fixed;left:-600px;top:0;width:512px;height:512px;pointer-events:none";
       stage.setAttribute("aria-hidden", "true");
-      const sample = scene, style2 = currentStyle;
+      const record = currentRecord, style2 = currentStyle;
+      const sample = createScene(record);
       meta.idleProfile = sample.idle ? sample.idleProfile : normalizeIdle("still");
       document.body.append(stage);
-      let offline;
+      let offline, exportSampler;
       try {
-        offline = mount(stage, Object.keys(fx).length ? 800 : size3);
+        exportSampler = prepareScene(person, record);
+        offline = mountPlayerTarget(renderer2, stage, Object.keys(fx).length ? 800 : size3, camera);
         const { png } = await bakeSheet(meta, (time) => {
-          const frame2 = sampleFrame(person, sample, time, { stepMs: interval });
-          if (Object.keys(fx).length) {
-            const view2 = is3D ? { ...lightAngles(style2.light), ...camera } : { ...camera, style: style2 };
-            drawPortrait(offline.draw, offline.canvas, frame2, view2, meta);
-            return portraitTile(offline.draw, offline.canvas, size3, fx);
-          }
-          draw(offline, frame2, style2);
-          return is3D ? raster(offline.canvas, size3) : svgRaster(offline.draw.snapshot(size3), size3);
+          const frame3 = exportSampler.sample(time, { stepMs: interval });
+          return offline.tile(frame3, style2, meta);
         }, options2.progress, options2.signal);
         return { png, meta };
       } finally {
-        offline?.draw.dispose?.();
+        exportSampler?.dispose();
+        offline?.dispose();
         stage.remove();
       }
     }
@@ -8602,14 +9454,15 @@ void main(){
       render,
       renderFrame,
       setScene,
-      snapshot,
+      snapshot: live.snapshot,
       bake,
       setLight(key) {
         currentStyle = { ...base, light: select(LIGHTS, key, "light") };
         renderFrame(lastFrame, lastPlaying);
       },
       destroy() {
-        live.draw.dispose?.();
+        sampler?.dispose();
+        live.dispose();
         target2.replaceChildren();
       }
     };

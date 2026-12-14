@@ -1,0 +1,14 @@
+/* Colors and type from the game's launcher and settings screen. */
+:root {
+  color-scheme:dark; --paper:#ede2c9;--gold:#e4b471;--accent:var(--gold);--sand:var(--gold);
+  --muted:#b0c1c8;--dim:var(--muted);--line:#425661;--panel:#1a242e;--well:#111b24;
+  --control:#354651;--edge:#738b96;--rust:#853e36;
+  background:#10151d;color:var(--paper);font:13px/1.45 Tahoma,Verdana,Arial,sans-serif;
+}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0 auto;padding:0 clamp(12px,2.4vw,36px) 28px;color:#e8e9e9;max-width:1512px}
+h1,h2,p,figure{margin:0}
+a{color:var(--gold);text-underline-offset:3px}
+h2,summary{font:700 12px Tahoma,Arial,sans-serif;letter-spacing:.09em;text-transform:uppercase}
+summary{cursor:pointer;padding:3px 0}
+details[open] summary{margin-bottom:14px}

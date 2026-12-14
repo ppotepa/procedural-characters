@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with { type: "json" };
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
-import { addFeatures, lipContours } from "./sculpt-features.js";
-import { VISEMES } from "./activity.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { addFeatures } from "./render/webgl/sculpt-features.js";
+import { lipContours } from "./render/webgl/lip-contours.js";
+import { VISEMES } from "./core/animation/activity.js";
 
 const presets = faces.map((face, i) => ({face, gender: i % 2 ? "female" : "male"}));
 

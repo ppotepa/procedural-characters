@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with { type: "json" };
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
 
 const presets=faces.map((face,i)=>({face,gender:i%2?"female":"male"}));
 for(const seed of ["2s6ur5","Wierzbin"]) {

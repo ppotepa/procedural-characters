@@ -1,15 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with { type: "json" };
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
-import { addEyes } from "./sculpt-eyes.js";
-import { addBust } from "./sculpt-bust.js";
-import { addFeatures } from "./sculpt-features.js";
-import { addHair } from "./sculpt-hair.js";
-import { addHat } from "./sculpt-hats.js";
-import { addGlasses } from "./sculpt-glasses.js";
-import { materials, meshBuffer } from "./sculpt-mesh.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { addEyes } from "./render/webgl/sculpt-eyes.js";
+import { addBust } from "./render/webgl/sculpt-bust.js";
+import { addFeatures } from "./render/webgl/sculpt-features.js";
+import { addHair } from "./render/webgl/sculpt-hair.js";
+import { addHat } from "./render/webgl/sculpt-hats.js";
+import { addGlasses } from "./render/webgl/sculpt-glasses.js";
+import { materials, meshBuffer } from "./render/webgl/sculpt-mesh.js";
+import { portraitGeometry } from "./render/webgl/portrait-geometry.js";
+import { hats } from "./core/character/headwear.js";
+import { headwearFit } from "./render/webgl/headwear-fit.js";
 
 const prototypes = [
   { name: "Marek", gender: "male", hair: "crop", hairColor: "#735337", skin: "#eab98f", top: "#48667b", build: "slim", stature: "tall", face: faces[0] },
@@ -19,6 +22,58 @@ const prototypes = [
 ];
 
 const actors = variants(prototypes, "2s6ur5");
+
+test("toggling extras only uploads hair that changes under a hat", () => {
+  const uploads=[];
+  const prepare=portraitGeometry(index=>uploads.push(index));
+  const pose={};
+  const hat={...actors[0],appearance:{...actors[0].appearance,hat:"cap"}};
+  prepare(hat,pose,{extras:true});
+  uploads.length=0;
+  prepare(hat,pose,{extras:false});
+  assert.deepEqual(uploads,[3]);
+  prepare(hat,pose,{extras:true});
+  assert.deepEqual(uploads,[3,3]);
+  const bare={...hat,appearance:{...hat.appearance,hat:null}};
+  prepare(bare,pose,{extras:true});
+  uploads.length=0;
+  prepare(bare,pose,{extras:false});
+  assert.deepEqual(uploads,[]);
+});
+
+test("mesh and frame preparation share facial geometry until the face changes", () => {
+  const uploads=[];
+  const prepare=portraitGeometry(index=>uploads.push(index));
+  const person=actors[0];
+  const first=prepare(person,{open:0},{extras:true});
+  uploads.length=0;
+  const turned=prepare(person,{open:0,followYaw:24,nod:3},{extras:true,yaw:30});
+  assert.equal(turned.orbits,first.orbits);
+  assert.equal(turned.contours,first.contours);
+  assert.deepEqual(uploads,[]);
+  const gaze=prepare(person,{open:0,target:[300,320,2900]},{extras:true});
+  assert.notDeepEqual(gaze.orbits[0].offset,first.orbits[0].offset);
+  assert.deepEqual(uploads,[2]);
+  const speech=prepare(person,{open:45},{extras:true});
+  assert.ok(speech.contours.bounds(.5).bottom>speech.contours.bounds(.5).top);
+});
+
+test("covered hair starts below the cuff for all authored hats", () => {
+  const person=actors[13];
+  const head=makeHead(person);
+  const bare=meshBuffer();
+  addHair(bare,head,person);
+  const bareMinY=bounds(materialVertices(bare,"hair"))[1].min;
+  for(const hat of Object.keys(hats)) {
+    const mesh=meshBuffer();
+    const fit=headwearFit(head,hat);
+    addHair(mesh,head,{...person,hat},true);
+    assertFiniteMesh(mesh);
+    const minY=bounds(materialVertices(mesh,"hair"))[1].min;
+    assert.ok(bareMinY<fit.shape.hairCuff,hat+" covers bare hair");
+    assert.ok(minY>=fit.shape.hairCuff-.001,hat+" hides hair above its cuff");
+  }
+});
 
 function assertFiniteMesh(mesh) {
   const vertices = mesh.vertices;

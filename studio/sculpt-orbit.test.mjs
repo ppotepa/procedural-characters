@@ -1,11 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with {type:"json"};
-import { variants } from "./portrait-cast.js";
-import { reactions } from "./portrait-performance.js";
-import { perform } from "./portrait-identity.js";
-import { makeHead } from "./sculpt-head.js";
-import { addEyes,orbitFrame } from "./sculpt-eyes.js";
+import faces from "./core/character/npc-faces.json" with {type:"json"};
+import { variants } from "./core/character/portrait-cast.js";
+import { reactions } from "./core/animation/portrait-performance.js";
+import { perform } from "./core/animation/portrait-identity.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { addEyes } from "./render/webgl/sculpt-eyes.js";
+import { orbitFrame } from "./render/webgl/eye-geometry.js";
 
 const presets=faces.map((face,i)=>({face,gender:i%2?"female":"male"}));
 const distance=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));

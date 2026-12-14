@@ -1,0 +1,14 @@
+/* Dialogue */
+.conversation .pair,.conversation aside,.conversation .inputs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.conversation .wide,.conversation details{grid-column:1/-1}
+.face{aspect-ratio:1}
+figcaption{padding:12px}
+figcaption strong{font:700 15px Tahoma,Arial,sans-serif;color:var(--paper)}
+figcaption p{margin-top:5px;font-size:12px}
+.conversation .transport{margin-top:12px;padding:10px}
+.conversation .controls{margin-top:12px}
+.conversation label{flex:1 1 100px}
+textarea{resize:vertical;min-height:88px}
+.conversation #play{min-width:80px}
+pre{overflow:auto;color:#b8dfca}
+#line{font:italic 22px/1.35 Georgia,serif;margin:16px auto;color:var(--paper);text-align:center;overflow-wrap:anywhere}

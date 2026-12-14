@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { samplePerformance, expressionAt } from "./human-performance.js";
-import { identityFor } from "./portrait-identity.js";
-import { phraseTimeline } from "./activity.js";
+import { samplePerformance, expressionAt } from "./core/animation/human-performance.js";
+import { identityFor } from "./core/animation/portrait-identity.js";
+import { phraseTimeline } from "./core/animation/activity.js";
 
 const npc={identity:identityFor("2s6ur5/2")};
 test("performance can be sampled at any time without carrying state between renders",()=>{

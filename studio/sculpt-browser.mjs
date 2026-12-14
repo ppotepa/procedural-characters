@@ -269,6 +269,7 @@ await inBrowser(async ({send,evaluate,until,downloads}) => {
   let json;
   await until(()=>Boolean(json=readdirSync(downloads).find(f=>f.endsWith(".json"))),"export JSON");
   const frameData=JSON.parse(readFileSync(join(downloads,json),"utf8"));
+  assert.equal(frameData.version,1);
   assert.equal(frameData.timeMs,150);
   assert.ok(frameData.person.id && frameData.person.appearance && frameData.person.anatomy);
   assert.doesNotMatch(JSON.stringify(frameData),/Mamo|trust|reactionAt|timeline|stress/);

@@ -1,6 +1,6 @@
 import {cast,renderer} from "./idle-render.js";
 import {channels,profiles,idleFrame} from "./idle-motion.js";
-import {fxProfiles} from "../post-profiles.js";
+import {fxProfiles} from "../core/pixel/post-profiles.js";
 
 document.body.innerHTML=`
 <style>

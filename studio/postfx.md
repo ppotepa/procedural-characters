@@ -79,3 +79,18 @@ Nowy filtr porównuje kolorowe próbki w [Oklab](https://bottosson.github.io/pos
 - **Floyd–Steinberg** przenosi błąd kwantyzacji na sąsiadów. [Atkinson](https://www.tinrocket.com/apps/hyperdither/index.html) przekazuje tylko sześć ósmych błędu i tworzy większe jednolite plamy. W obu metodach zmiana jednego piksela może zmienić wynik dalej w wierszu i poniżej. Każda klatka zaczyna z pustym buforem błędów.
 - Do rozmowy zacznij od **8–12 FPS**. Sześć profili zachowuje wybrane tempo. Osobny przycisk **Pixel · 8 FPS** ustawia również tempo. Przy **Płynnie** arkusz powstaje w 12 FPS.
 - Adres zapisuje zestaw jako `fx` i zmiany w `fxv1`. JSON klatki i arkusza zawiera również pełne ustawienia w polu `retro`. [API odtwarzacza](portrait-player.md#postfx) udostępnia sześć klasycznych profili do generowania arkuszy.
+
+## Sprite i ekran CRT
+
+Ustawienia siatki, palety, ditheringu i ochrony rysów tworzą piksele sprite’a. Te piksele trafiają do PNG, zestawu ujęć i arkusza. Podgląd CRT nakłada na gotowy kafelek poświatę z historii ekranu, linie skanowania, maskę RGB i blask. Te warstwy są prezentowane w studiu. Zapis `retro.screen` pozwala odtworzyć konfigurację podglądu przy ponownym otwarciu linku lub odczycie metadanych.
+
+| Pole ekranu | Zakres i działanie |
+|---|---|
+| `mode` | `off` lub `crt`. |
+| `strength` | 0–100. Siła poświaty po zmianie jasności lub pokrycia. |
+| `halfLifeMs` | 1–250 ms. Czas, po którym energia poświaty maleje o połowę. |
+| `tint` | `native`, `green` lub `amber`. Kolor poświaty. |
+| `protect` | Ogranicza poświatę na drobnych rysach i silnych kontrastach. |
+| `lines`, `mask`, `glow` | 0–100. Siły linii skanowania, maski RGB i blasku. |
+
+Ekran może wygaszać poświatę pomiędzy próbkami pozy. Pauza zatrzymuje jego czas, a przewinięcie czyści historię.

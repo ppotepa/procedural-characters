@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildHeight } from "./portrait-height.js";
+import { buildHeight } from "./render/svg/portrait-height.js";
 
 const person = {
   gender: "male",
@@ -21,6 +21,12 @@ test("height map is deterministic, finite, and sized as requested", () => {
   assert.equal(first.length, 96 * 96);
   assert.deepEqual(first, second);
   assert.ok(first.every(Number.isFinite));
+  const output = new Float32Array(96 * 96).fill(NaN);
+  assert.equal(buildHeight({person, style, eyes, nose, mouth, size: 96, output}), output);
+  assert.deepEqual(output, first);
+  const pose = {jaw: 70, blink: .8};
+  buildHeight({person, style, eyes, nose, mouth, size: 96, output}, pose);
+  assert.deepEqual(output, buildHeight({person, style, eyes, nose, mouth, size: 96}, pose));
   assert.throws(() => buildHeight({person, style, eyes, nose, mouth, size: 0}), RangeError);
 });
 

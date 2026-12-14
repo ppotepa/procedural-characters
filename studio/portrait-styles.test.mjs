@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { FIELDS, PRESETS, validateStyle } from "./portrait-styles.js";
+import { FIELDS, PRESETS, validateStyle } from "./render/portrait-styles.js";
+import { styleFields } from "./editor/style-fields.js";
 
 test("the four named presets are complete, distinct, and valid", () => {
   assert.deepEqual(Object.keys(PRESETS), ["classic", "editorial", "painted", "natural"]);
@@ -11,7 +12,7 @@ test("the four named presets are complete, distinct, and valid", () => {
     "jaw", "nose", "eyelid", "lips", "hairDetail",
   ]);
   assert.deepEqual(
-    FIELDS.slice(-5).map(([, , min, max, step]) => [min, max, step]),
+    styleFields.slice(FIELDS.length-5,FIELDS.length).map(([, , min, max, step]) => [min, max, step]),
     [[0.85, 1.15, 0.01], [0.8, 1.2, 0.01], [0, 1, 0.01], [0, 1, 0.01], [0, 1, 0.01]],
   );
   assert.deepEqual(

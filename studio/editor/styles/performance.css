@@ -1,0 +1,21 @@
+/* Performance */
+.expressions{grid-template-columns:minmax(330px,.92fr) minmax(0,1.08fr)}
+.expressions nav button,.expressions .row>label{flex:1}
+#face{aspect-ratio:1;max-width:min(100%,53vh);margin:0 auto 12px;overflow:hidden}
+.expressions #mini{width:64px;height:64px;background:#41535c;overflow:hidden;margin-left:auto}
+:is(.expressions,.conversation) :is(select,textarea,input[type=text]){display:block;width:100%;margin-top:5px}
+.expressions h2{margin:19px 0 12px}
+.expressions .slider{display:grid;grid-template-columns:minmax(132px,1fr) 1.5fr 32px;align-items:center;gap:9px;margin:11px 0}
+.expressions output{text-align:right}
+#tabs{border-top:1px solid var(--line);padding-top:16px;margin-top:18px}
+.expressions small{display:block;margin-top:14px;font-size:12px}
+#activity,.expressions .time{margin-bottom:10px}
+.shape{margin-top:12px}
+.shape label:first-child{flex:2}
+.time{justify-content:space-between;color:var(--gold)}
+.sample{margin:8px 0 12px;color:#d4dfdd;overflow-wrap:anywhere;white-space:pre-wrap;min-height:22px}
+.sample mark{background:var(--gold);color:var(--well)}
+.expressions .transport{margin:8px 0 15px;border-bottom:1px solid var(--line);padding-bottom:14px}
+.expressions .transport label{text-align:right;white-space:nowrap}
+#pause{min-width:80px}
+#clock{font-size:12px}

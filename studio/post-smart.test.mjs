@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {materials} from "./sculpt-mesh.js";
-import {featureMap,sampleCount} from "./post-guides.js";
-import {stabilize} from "./post-portrait.js";
-import {processPixels,palettes} from "./post-pixels.js";
-import {fxProfiles} from "./post-profiles.js";
+import {materials} from "./render/webgl/sculpt-mesh.js";
+import {featureMap,sampleCount} from "./core/pixel/features.js";
+import {stabilize} from "./core/pixel/stabilize.js";
+import {processPixels,palettes} from "./core/pixel/post-pixels.js";
+import {fxProfiles} from "./core/pixel/post-profiles.js";
 
 test("thin spectacle rim survives the LCD palette at 64 and 96 pixels",()=>{
   for(const size of [64,96]) {

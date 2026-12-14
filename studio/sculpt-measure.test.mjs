@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with { type: "json" };
-import { variants } from "./portrait-cast.js";
-import { perform } from "./portrait-identity.js";
-import { makeHead } from "./sculpt-head.js";
-import { addEyes } from "./sculpt-eyes.js";
-import { skinSurface } from "./sculpt-mesh.js";
-import { addFeatures } from "./sculpt-features.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
+import { variants } from "./core/character/portrait-cast.js";
+import { perform } from "./core/animation/portrait-identity.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { addEyes } from "./render/webgl/sculpt-eyes.js";
+import { skinSurface } from "./render/webgl/sculpt-mesh.js";
+import { addFeatures } from "./render/webgl/sculpt-features.js";
 
 // Same preset order as portrait-people.js. Node needs an explicit JSON attribute.
 const presets = faces.map((face, i) => ({ face, gender: i % 2 ? "female" : "male" }));

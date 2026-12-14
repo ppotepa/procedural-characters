@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { shadeHeight } from "./portrait-radiance.js";
+import { shadeHeight } from "./render/svg/portrait-radiance.js";
 
 const baseLight = {
   power: .8, direction: .55, elevation: .25, softness: .25,

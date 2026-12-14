@@ -100,3 +100,37 @@ For an existing checkout, run `git submodule update --init --recursive` before r
 pixel-rig by Rosdyana Kusuma - https://github.com/rosdyana/pixel-rig
 
 Keep the upstream notices and the required visible credit when redistributing the pixel renderer.
+
+## Portable API and optional Rust backend
+
+The existing player and walking sprite exports remain available. Use the following entry points from within the package or a local installation. Neither requires a browser or generated renderer modules.
+
+```js
+import { createScene, sheetPlan } from "procedural-characters/core";
+import { processPixels } from "procedural-characters/pixels";
+
+const scene = createScene({ mode: "speech", text: "Dzień dobry" });
+const plan = sheetPlan({ duration: scene.duration, fps: 8, size: 96 });
+const image = { width: 96, height: 96, data: new Uint8ClampedArray(96 * 96 * 4) };
+processPixels(image, { palette: "handheld", dither: "bayer", amount: 72 });
+```
+
+The pixel operation updates packed RGBA8 in place. The offline studio embeds a lazy WASM implementation for prepared palettes with Bayer 2×2, Bayer 4×4 or blue noise, and PSX RGB555 with integer strength from 0 to 100. The backend also handles uniform channel levels, Floyd–Steinberg and Atkinson. Palette, uniform-level and PSX modes support contrast, saturation and alpha cutoff in WASM. For guided modes, WASM computes contours and applies feature coverage and depth before quantization. The standalone player also uses JS. No network request or Rust installation is needed for an ordinary build.
+
+To update the embedded binary after editing [the Rust library](rust/src/lib.rs), install Rust 1.88 or later, run `rustup target add wasm32-unknown-unknown`, then `npm run build:wasm` and `npm run check`. The binary in `studio/render/lcd.wasm` and the generated offline HTML travel together. Test native code with `cargo test --manifest-path rust/Cargo.toml`. Run `node tools/bench-lcd.mjs` for the 96 px benchmark including buffer copies.
+
+### Native Rust client
+
+Add `procedural-characters = { path = "../procedural-characters/rust" }` to a Cargo client's dependencies. The crate provides scene sampling, pixel processing, and atlas planning and baking. The CPU renderer consumes PCGE meshes. Generate those meshes with the JavaScript `geometryRecord(frame, options)` export, then decode and render them in Rust. Rendering and atlas baking from PCGE run without a browser or Node.
+
+```sh
+node tools/export-geometry.mjs portrait.pcge
+cargo run --release --locked --manifest-path rust/Cargo.toml --example render_geometry -- portrait.pcge portrait.ppm --shadows --psx
+cargo run --release --locked --manifest-path rust/Cargo.toml --example bake_geometry -- atlas.png portrait.pcge
+```
+
+The atlas example accepts one PCGE path per frame. For animation on a shared mesh, sample with `scene` and pass the result to `renderer::View::with_frame`. The renderer returns RGBA, depth and material IDs, which can also feed `postfx::apply`.
+
+Run `npm run check:refactor` for the acceptance suite when Chromium, Cargo, the WASM target and the local baseline Git commit are available. The suite also compares native and WebGL portrait output.
+
+See the [file map](docs/refactor-plan.md) and [review and measurements](docs/refactor-review.md) for boundaries between core, render, display and editor.

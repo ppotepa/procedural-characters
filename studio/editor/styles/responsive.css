@@ -1,0 +1,57 @@
+@media(min-width:881px){
+ .styles aside{position:sticky;top:12px;max-height:calc(100dvh - 24px);overflow:auto}
+ .expressions aside{position:sticky;top:12px}
+}
+@media(max-width:1150px){
+ #gallery:not(dialog){grid-template-columns:repeat(2,minmax(0,1fr))}
+ .editor{gap:12px}
+ .block{padding:12px}
+ #session{gap:9px;padding:9px}
+}
+@media(max-width:900px){
+ .studio-nav{display:block}
+ .brand{padding:13px 0;font-size:20px}
+ .studio-nav nav{display:grid;grid-template-columns:repeat(5,1fr)}
+ .studio-nav a{padding:0 2px;min-height:42px;font-size:13px}
+ #session label{gap:4px}
+ #session .rate{margin-left:0}
+ #session{margin-bottom:12px}
+ #cast{grid-template-columns:repeat(2,minmax(0,1fr))}
+ #face{max-width:min(100%,290px)}
+}
+@media(max-width:880px){
+ .editor{grid-template-columns:minmax(0,1fr)}
+ .portrait .stage{scroll-margin-top:8px}
+}
+@media(max-width:620px){
+ .studio-nav a{font-size:12px}
+ #session{gap:8px}
+ #session label{flex:auto;justify-content:flex-end}
+ #session #castMode{flex:1}
+ #seedTools{width:100%}
+ #session #idleChoice{width:100%;margin-left:0}
+ #session #idlePreset{flex:1;min-width:0}
+ #seed{flex:1;width:90px}
+ #session .rate{justify-content:start}
+ #copy{margin-left:auto}
+ .editor button,.editor select,#session :is(button,select){padding-inline:7px}
+ #gallery:not(dialog),#cast{gap:8px}
+ #sizes,#walkInfo{margin-left:0}
+ .conversation .pair{gap:7px}
+ .conversation .transport{gap:7px;padding:8px}
+ .conversation output{width:100%;text-align:right}
+ figcaption{padding:8px}
+ figcaption strong{font-size:13px}
+ .expressions .slider{grid-template-columns:120px 1fr 28px}
+ #face{max-width:min(100%,220px)}
+ #walkPages{gap:8px;padding:0}
+ .credit{text-align:left}
+}
+@media(max-width:380px){
+ .studio-nav a{font-size:11px}
+ #session{padding:7px}
+ #actor{min-width:80px}
+ #session .pager button{padding-inline:6px}
+ .editor button,.editor select{padding-inline:5px;font-size:12px}
+ .brand{font-size:18px}
+}

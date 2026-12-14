@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { variants } from "./portrait-cast.js";
-import faces from "./npc-faces.json" with { type: "json" };
+import { variants } from "./core/character/portrait-cast.js";
+import faces from "./core/character/npc-faces.json" with { type: "json" };
 
 const cast = [
   { name: "Marek", gender: "male", hair: "crop", hairColor: "#735337", skin: "#eab98f", top: "#48667b", face: faces[0] },

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {createScreen} from "./retro-screen.js";
+import {createScreen} from "./display/retro-screen.js";
 
 class TestCanvas {
   constructor(){this.width=0;this.height=0;this.data=new Uint8ClampedArray(0);this.context={

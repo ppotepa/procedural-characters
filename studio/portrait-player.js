@@ -1,25 +1,27 @@
-import {bakeSheet,sheetPlan,raster,svgRaster} from "./postfx.js";
-import {drawPortrait,portraitTile} from "./post-portrait.js";
-import {normalizeIdle} from "./idle-profiles.js";
+import { loadFrame } from "./core/animation/frame-record.js";
+import {bakeSheet,sheetPlan} from "./postfx.js";
+import { mountPlayerTarget } from "./render/player-targets.js";
+import {normalizeIdle} from "./core/animation/idle-profiles.js";
 export {frameTime,processPixels,palettes,sheetPlan} from "./postfx.js";
-export {fxProfiles} from "./post-profiles.js";
-export {normalizeIdle, profiles as idleProfiles, channels as idleChannels} from "./idle-profiles.js";
-import { actors } from "./portrait-people.js";
-import { variants } from "./portrait-cast.js";
-import { svgTarget } from "./svg-target.js";
-import { webglTarget } from "./sculpt-scene.js";
-export { createScene, sampleFrame } from "./human-performance.js";
+export {fxProfiles} from "./core/pixel/post-profiles.js";
+export {normalizeIdle, profiles as idleProfiles, channels as idleChannels} from "./core/animation/idle-profiles.js";
+import { actors } from "./core/character/portrait-people.js";
+import { variants } from "./core/character/portrait-cast.js";
+import { svgTarget } from "./render/svg/svg-target.js";
+import { webglTarget } from "./render/webgl/sculpt-scene.js";
+export { createScene, sampleFrame } from "./core/animation/human-performance.js";
 export { svgTarget, webglTarget };
-export { personById } from "./portrait-cast.js";
-export { resolvePerson } from "./human-appearance.js";
+export { personById } from "./core/character/portrait-cast.js";
+export { resolvePerson } from "./core/character/human-appearance.js";
 
 export function castFor(seed) {
   return seed===undefined ? actors : variants(actors,seed);
 }
-import { createScene, sampleFrame } from "./human-performance.js";
-import { moods, reactions } from "./portrait-performance.js";
-import { LIGHTS, lightAngles } from "./portrait-light.js";
-import { PRESETS, validateStyle } from "./portrait-styles.js";
+import { createScene, saveScene } from "./core/animation/scene.js";
+import { prepareScene } from "./render/raster.js";
+import { moods, reactions } from "./core/animation/portrait-performance.js";
+import { LIGHTS } from "./render/light-presets.js";
+import { PRESETS, validateStyle } from "./render/portrait-styles.js";
 
 export const options = Object.freeze({
   moods: Object.freeze(Object.keys(moods)), reactions: Object.freeze(Object.keys(reactions)),
@@ -43,43 +45,31 @@ export function createPortrait(target, {seed, index = 0, person, style = "natura
   const initialLight = light === undefined ? base.light : select(LIGHTS,light,"light");
   if(!person?.appearance || !person?.anatomy || !person?.identity) throw new TypeError("Expected a resolved person");
   if(!["svg","webgl"].includes(renderer)) throw new RangeError("Unknown portrait renderer");
-  const is3D=renderer==="webgl";
   const camera={...view};
   let lastFrame, lastPlaying;
-  function mount(host,size) {
-    if(!is3D) return {draw:svgTarget(host)};
-    const canvas=document.createElement("canvas");
-    canvas.width=canvas.height=size;
-    canvas.style.cssText="display:block;width:100%;height:auto";
-    const draw=webglTarget(canvas);
-    host.replaceChildren(canvas);
-    return {draw,canvas};
-  }
-  const live=mount(target,800);
+  const live=mountPlayerTarget(renderer,target,800,camera);
   let currentStyle = {...base, light:initialLight};
-  let scene;
 
+  let sampler, currentRecord;
   function setScene(settings) {
-    scene = createScene(settings);
-    return scene.duration;
+    const record = saveScene(settings);
+    const next = prepareScene(person,record);
+    sampler?.dispose();
+    sampler = next;
+    currentRecord = record;
+    return createScene(record).duration;
   }
 
-  function draw(output,frame,style,playing=false) {
-    if(!is3D) return output.draw(frame,{...camera,style,playing});
-    output.draw(frame,{...lightAngles(style.light),...camera});
-  }
   function renderFrame(frame,playing=false) {
-    draw(live,frame,currentStyle,playing);
+    if (frame && Object.hasOwn(frame, "version")) frame = loadFrame(frame);
+    live.draw(frame,currentStyle,playing);
     lastFrame=frame;
     lastPlaying=playing;
   }
   function render(timeMs,playing=false,{stepMs=0}={}) {
-    const frame=sampleFrame(person,scene,timeMs,{stepMs});
+    const frame=sampler.sample(timeMs,{stepMs});
     renderFrame(frame,playing);
     return frame;
-  }
-  function snapshot() {
-    return is3D?live.canvas.toDataURL("image/png"):live.draw.snapshot();
   }
 
   // Build away from the live rig so seeking and scene edits never mix
@@ -90,34 +80,38 @@ export function createPortrait(target, {seed, index = 0, person, style = "natura
     const stage = document.createElement("div");
     stage.style.cssText = "position:fixed;left:-600px;top:0;width:512px;height:512px;pointer-events:none";
     stage.setAttribute("aria-hidden","true");
-    const sample=scene,style=currentStyle;
+    const record=currentRecord,style=currentStyle;
+    const sample=createScene(record);
     meta.idleProfile=sample.idle?sample.idleProfile:normalizeIdle("still");
     document.body.append(stage);
-    let offline;
+    let offline, exportSampler;
     try {
-      offline=mount(stage,Object.keys(fx).length?800:size);
+      exportSampler=prepareScene(person,record);
+      offline=mountPlayerTarget(renderer,stage,Object.keys(fx).length?800:size,camera);
       const {png}=await bakeSheet(meta,time=>{
-        const frame=sampleFrame(person,sample,time,{stepMs:interval});
-        if(Object.keys(fx).length) {
-          const view=is3D?{...lightAngles(style.light),...camera}:{...camera,style};
-          drawPortrait(offline.draw,offline.canvas,frame,view,meta);
-          return portraitTile(offline.draw,offline.canvas,size,fx);
-        }
-        draw(offline,frame,style);
-        return is3D?raster(offline.canvas,size):svgRaster(offline.draw.snapshot(size),size);
+        const frame=exportSampler.sample(time,{stepMs:interval});
+        return offline.tile(frame,style,meta);
       },options.progress,options.signal);
       return {png,meta};
-    } finally { offline?.draw.dispose?.(); stage.remove(); }
+    } finally { exportSampler?.dispose(); offline?.dispose(); stage.remove(); }
   }
 
   setScene();
   render(0);
   return {
-    name:person.name, person, render, renderFrame, setScene, snapshot, bake,
+    name:person.name, person, render, renderFrame, setScene, snapshot:live.snapshot, bake,
     setLight(key) {
       currentStyle = {...base,light:select(LIGHTS,key,"light")};
       renderFrame(lastFrame,lastPlaying);
     },
-    destroy() { live.draw.dispose?.(); target.replaceChildren(); },
+    destroy() { sampler?.dispose(); live.dispose(); target.replaceChildren(); },
   };
 }
+
+export { saveScene, sceneVersion } from "./core/animation/scene.js";
+
+export { loadFrame, saveFrame, frameVersion } from "./core/animation/frame-record.js";
+
+export { prepareScene, sampleScene } from "./render/raster.js";
+
+export { geometryRecord } from "./render/webgl/geometry-record.js";

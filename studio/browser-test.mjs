@@ -16,13 +16,14 @@ const chromePath = [
 ].find(candidate => candidate && existsSync(candidate));
 assert(chromePath, "Chrome or Edge is required. Set CHROME_PATH to override discovery.");
 
-export async function inBrowser(run) {
+export async function inBrowser(run, {chromeFlags = []} = {}) {
   const scratch = mkdtempSync(join(tmpdir(), "pc-studio-"));
   const profile = join(scratch, "profile");
   const downloads = join(scratch, "downloads");
   mkdirSync(profile);
   mkdirSync(downloads);
   const chrome = spawn(chromePath, [
+    ...chromeFlags,
     "--headless=new", "--remote-debugging-port=0", "--no-first-run",
     "--no-default-browser-check", "--enable-unsafe-swiftshader",
     `--user-data-dir=${profile}`, "about:blank",
@@ -104,7 +105,7 @@ export async function inBrowser(run) {
     await send("Log.enable");
     await send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
     await send("Emulation.setDeviceMetricsOverride", { width: 1366, height: 900, deviceScaleFactor: 1, mobile: false });
-    await run({send,evaluate,until,errors,downloads});
+    await run({send,evaluate,until,errors,downloads,browserProcessId:chrome.pid});
     assert.deepEqual(errors, [], "Studio browser errors");
     await send("Browser.close",{},3000).catch(()=>{});
   } finally {

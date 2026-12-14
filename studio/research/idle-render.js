@@ -1,8 +1,8 @@
 import {castFor} from "../portrait-player.js";
-import {fxProfiles} from "../post-profiles.js";
-import {svgTarget} from "../svg-target.js";
-import {webglTarget} from "../sculpt-scene.js";
-import {drawPortrait,portraitTile} from "../post-portrait.js";
+import {fxProfiles} from "../core/pixel/post-profiles.js";
+import {svgTarget} from "../render/svg/svg-target.js";
+import {webglTarget} from "../render/webgl/sculpt-scene.js";
+import {drawPortrait,portraitTile} from "../render/post-portrait.js";
 import {idleFrame} from "./idle-motion.js";
 
 export const cast=castFor("2s6ur5");

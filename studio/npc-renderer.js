@@ -1,28 +1,7 @@
+import { frontWalk, sideWalk } from "./core/animation/walk-cycle.js";
+import { FACINGS, walkerAtlasPlan } from "./core/pixel/walker-atlas.js";
+export { FACINGS };
 import { DEFAULT_LOOK, POSES, STAND_POSE, renderPose, renderWalker } from "./pixel-rig.generated.js";
-
-const walkPhases = Array.from({length: 8}, (_, step) => {
-  const phase = step * Math.PI / 4;
-  return {stride: Math.cos(phase), lift: Math.sin(phase)};
-});
-const frontWalk = walkPhases.map(({stride, lift}) => ({
-  legL: Math.max(0, lift) * 0.26,
-  legR: Math.max(0, -lift) * 0.26,
-  armL: -stride * 0.30,
-  armR: stride * 0.30,
-  bob: Math.abs(lift) * 0.45,
-}));
-const sideWalk = walkPhases.map(({stride, lift}) => ({
-  ...POSES.stand,
-  lean: 2,
-  arm: {a: -stride * 14, b: -stride * 14 + 9},
-  off: {a: stride * 14, b: stride * 14 + 9},
-  legN: {a: stride * 18, b: stride * 18 - Math.max(0, lift) * 22},
-  legF: {a: -stride * 18, b: -stride * 18 - Math.max(0, -lift) * 22},
-  footN: 0,
-  footF: 0,
-}));
-
-export const FACINGS = ["front", "left", "back", "right"];
 
 export function renderFrames(appearance) {
   const {gender, hair, hairColor, skin, top, build, stature} = appearance;
@@ -37,7 +16,7 @@ export function renderFrames(appearance) {
   };
   const civilian = {look, helmet: "none"};
   const upright = [STAND_POSE, ...frontWalk];
-  const right = [POSES.stand, ...sideWalk].map(pose => renderPose(look, pose));
+  const right = [POSES.stand, ...sideWalk(POSES.stand)].map(pose => renderPose(look, pose));
   return {
     front: upright.map(pose => renderWalker(civilian, pose, {facing: "front"})),
     left: right.map(mirrorFrame),
@@ -60,20 +39,16 @@ function mirrorFrame(frame) {
 }
 
 export function bakeAtlas(frames) {
-  const {width, height} = frames.front[0];
-  const columns = frames.front.length;
-  const canvas = document.createElement("canvas");
-  canvas.width = width * columns;
-  canvas.height = height * FACINGS.length;
-  const context = canvas.getContext("2d");
-  const rects = Object.fromEntries(FACINGS.map((facing, row) => [
-    facing,
-    frames[facing].map(({pixels, origin}, column) => {
-      const x = width * column;
-      const y = height * row;
-      context.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), x, y);
-      return {x, y, width, height, origin};
-    }),
-  ]));
-  return {canvas, rects};
+  const {width,height,rects}=walkerAtlasPlan(frames);
+  const canvas=document.createElement("canvas");
+  canvas.width=width;
+  canvas.height=height;
+  const context=canvas.getContext("2d");
+  for (const facing of FACINGS) {
+    for (const [column,rect] of rects[facing].entries()) {
+      const pixels=frames[facing][column].pixels;
+      context.putImageData(new ImageData(new Uint8ClampedArray(pixels),rect.width,rect.height),rect.x,rect.y);
+    }
+  }
+  return {canvas,rects};
 }

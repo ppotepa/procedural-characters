@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyActivity, applyViseme, phraseTimeline, VISEMES } from "./activity.js";
+import { applyActivity, applyViseme, phraseTimeline, VISEMES } from "./core/animation/activity.js";
 
 const labels = (text, language = "PL") => phraseTimeline(text, false, language).cues.map(({ label, text: span }) => [label, span.toLowerCase()]);
 

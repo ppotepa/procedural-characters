@@ -1,19 +1,14 @@
-import {fxProfiles} from "./post-profiles.js";
-import {paletteNames} from "./post-palettes.js";
+import {fxProfiles} from "./core/pixel/post-profiles.js";
+import {paletteNames} from "./core/pixel/palette-catalog.js";
 
-const sizes = new Set([32,48,64,96,128,192,256,512]);
+import { spriteSizes } from "./core/pixel/sprite-settings.js";
+import { screenProfiles, validateScreenPatch } from "./display/screen-settings.js";
+
+export { spriteSettings } from "./core/pixel/sprite-settings.js";
+export { screenProfiles } from "./display/screen-settings.js";
 const levels = new Set([0,2,3,4,6,8,16,32]);
 const ditherMethods = new Set(["none","bayer2","bayer","blue","floyd","atkinson"]);
 const sections = ["grid","color","tone","dither","smart","screen"];
-export const screenProfiles = freezeDeep({
-  off:{mode:"off"},
-  short:{mode:"crt",strength:14,halfLifeMs:6,tint:"native",protect:true,lines:15,mask:10,glow:7},
-  retro:{mode:"crt",strength:28,halfLifeMs:55,tint:"native",protect:true,lines:30,mask:15,glow:12},
-  pc:{mode:"crt",strength:10,halfLifeMs:8,tint:"native",protect:true,lines:20,mask:12,glow:8},
-  arcade:{mode:"crt",strength:18,halfLifeMs:18,tint:"native",protect:true,lines:42,mask:23,glow:20},
-  terminal:{mode:"crt",strength:42,halfLifeMs:140,tint:"green",protect:true,lines:28,mask:0,glow:22},
-});
-
 const defaults = {
   v:1, base:"off", enabled:false,
   grid:{size:128,alpha:0}, color:{target:"none",levels:0},
@@ -77,8 +72,9 @@ function integer(value, min, max, label) {
 }
 function validateSection(section, value) {
   assertObject(value,section);
+  if(section==="screen") return validateScreenPatch(value);
   const allowed = {
-    grid:{size:v=>{if(!sizes.has(v))throw new RangeError("Invalid size");},alpha:v=>integer(v,0,255,"alpha")},
+    grid:{size:v=>{if(!spriteSizes.includes(v))throw new RangeError("Invalid size");},alpha:v=>integer(v,0,255,"alpha")},
     color:{target:v=>{if(v!=="none"&&v!=="psx"&&!Object.hasOwn(paletteNames,v))throw new RangeError("Invalid color target");},
       levels:v=>{if(!levels.has(v))throw new RangeError("Invalid color levels");}},
     tone:{contrast:v=>integer(v,-100,100,"contrast"),saturation:v=>integer(v,-100,100,"saturation")},
@@ -86,11 +82,6 @@ function validateSection(section, value) {
     smart:{enabled:v=>{if(typeof v!=="boolean")throw new TypeError("smart.enabled must be boolean");},
       edges:v=>integer(v,0,100,"edges"),depth:v=>{if(typeof v!=="boolean")throw new TypeError("smart.depth must be boolean");},
       stability:v=>integer(v,0,100,"stability"),features:v=>integer(v,0,100,"features")},
-    screen:{mode:v=>{if(v!=="off"&&v!=="crt")throw new RangeError("Invalid screen mode");},
-      lines:v=>integer(v,0,100,"scanline strength"),mask:v=>integer(v,0,100,"mask strength"),
-      glow:v=>integer(v,0,100,"glow strength"),strength:v=>integer(v,0,100,"screen strength"),halfLifeMs:v=>integer(v,1,250,"screen half-life"),
-      tint:v=>{if(!["native","green","amber"].includes(v))throw new RangeError("Invalid screen tint");},
-      protect:v=>{if(typeof v!=="boolean")throw new TypeError("screen.protect must be boolean");}},
   }[section];
   for(const [key,valueForKey] of Object.entries(value)) {
     if(!Object.hasOwn(allowed,key))throw new RangeError(`Unknown ${section} field: ${key}`);
@@ -130,19 +121,4 @@ export function resetSection(state, section) {
   const base=presets[state?.base];
   if(!base)throw new RangeError("Invalid retro base");
   return {...clone(state),[section]:clone(base.state[section])};
-}
-
-export function spriteSettings(state, fps) {
-  if(!Number.isFinite(fps)||fps<0||fps>60)throw new RangeError("Invalid FPS");
-  const size=state?.grid?.size;
-  if(!sizes.has(size))throw new RangeError("Invalid size");
-  if(!state.enabled)return {size,fps,fx:{}};
-  const target=state.color.target, method=target==="psx"?"psx":state.dither.method;
-  const palette=target==="psx"?"none":target;
-  let effectiveLevels=target==="psx"?32:palette!=="none"?0:state.color.levels;
-  if(palette==="none"&&method!=="none"&&!effectiveLevels)effectiveLevels=6;
-  return {size,fps,fx:{palette,dither:method,amount:state.dither.amount,levels:effectiveLevels,
-    contrast:state.tone.contrast,saturation:state.tone.saturation,alpha:state.grid.alpha,
-    edges:state.smart.edges,depth:state.smart.depth,
-    stability:state.smart.enabled?state.smart.stability:0,features:state.smart.enabled?state.smart.features:0}};
 }

@@ -780,12 +780,22 @@ await inBrowser(async ({send,evaluate,until,downloads}) => {
   await until(() => evaluate(`document.querySelector("#seek").valueAsNumber >= 160 &&
     document.querySelector('#gallery article:not(.ref) [data-layer="shirt"]').hasAttribute("transform")`),
     "animated speech pose before relief export");
-  async function exportFace(moving) {
+  async function exportFace(moving,waitForDeformation=false) {
     const directory = mkdtempSync(join(downloads,"relief-frame-"));
     await send("Browser.setDownloadBehavior", {behavior:"allow", downloadPath:directory});
-    const live = await evaluate(`(() => {
+    const live = await evaluatePromise(`(async () => {
       const card = document.querySelector("#gallery article:not(.ref)");
-      const playing = !!card.querySelector('foreignObject[data-layer="skin-relief"] canvas');
+      const relief = () => card.querySelector('foreignObject[data-layer="skin-relief"] canvas');
+      if (${waitForDeformation}) {
+        const deadline=performance.now()+8000;
+        const mouth=()=>card.querySelector('[data-layer="mouth-interior"]');
+        while (!mouth()?.getAttribute("d") ||
+               !relief() || relief().toDataURL("image/png") === ${JSON.stringify(reliefBaseHref)}) {
+          if (performance.now()>deadline) throw Error("No live speech deformation before export");
+          await new Promise(requestAnimationFrame);
+        }
+      }
+      const playing = !!relief();
       card.querySelector("footer button").click();
       if (playing) document.querySelector("#play").click();
       return playing;
@@ -797,7 +807,7 @@ await inBrowser(async ({send,evaluate,until,downloads}) => {
     assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)],[512,512]);
     return bytes;
   }
-  const movingPng = await exportFace(true);
+  const movingPng = await exportFace(true,true);
   const stoppedPng = await exportFace(false);
   assert(movingPng.equals(stoppedPng), "playing and paused exports match for the same pose");
   const pausedRelief = (await relief())[1].href;

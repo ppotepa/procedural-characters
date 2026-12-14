@@ -1,7 +1,7 @@
-import { samplePerformance } from "./human-performance.js";
-import { makeRig } from "./portrait-rig.js";
-import { PRESETS } from "./portrait-styles.js";
-import { walkerStudio } from "./walker-fx.js";
+import { samplePerformance } from "./core/animation/human-performance.js";
+import { makeRig } from "./render/svg/portrait-rig.js";
+import { PRESETS } from "./render/portrait-styles.js";
+import { walkerStudio } from "./editor/walker-fx.js";
 
 export function startWalkers(studio) {
   const {get,clock:cadence} = studio;

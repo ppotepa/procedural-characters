@@ -19,6 +19,24 @@ webgl.renderFrame(frame);
 
 To render continuously, sample at the requested time in milliseconds and call both renderFrame functions with playing=true. A direct renderFrame displays the supplied data without changing the configured scene. For baked animation, call setScene with the same settings on each player before bake. WebGL needs a WebGL 2 context. The two pages in this experiment use one-shot scenes in the player and explicit looping in the pose lab. Setting loop=true repeats only the active timeline. Muting speech keeps the rest of the pose.
 
+## Saving scenes and frames
+
+`saveScene(settings)` returns a JSON-compatible record with `version: 1` and an authored `scene` object. Both `createScene(record)` and `player.setScene(record)` accept this record and rebuild the activity cues and duration. Both still accept flat settings objects.
+
+```js
+const json = JSON.stringify(api.saveScene({mode:"speech", text:"Dzień dobry!"}));
+const scene = api.createScene(JSON.parse(json));
+const frame = api.sampleFrame(person, scene, 160, {stepMs:125});
+const record = api.saveFrame(frame, {stepMs:125, view:{yaw:15}});
+const restored = api.loadFrame(JSON.parse(JSON.stringify(record)));
+const replay = api.createPortrait(document.querySelector("#replay"), {
+  person: restored.person, renderer:"webgl", view:restored.view
+});
+replay.renderFrame(restored);
+```
+
+Frame records carry `version: 1`, `person`, `timeMs` and `pose` at the top level. Optional fields carry the view, sampling step, idle profile, PostFX and retro settings. `loadFrame` also accepts legacy frame records with the same required fields and no version. Both loaders reject unsupported versions.
+
 Klatka JSON on the Portret tab exports a trusted local snapshot. Parse it with JSON.parse, pass its person and optional view to createPortrait, then pass the parsed object to renderFrame. Retain the same object while drawing it. Treat imported data as read-only. View contains camera, materials and layer choices. Both targets accept azimuth and elevation in degrees, fill as a fraction and shadows as a boolean. SVG uses a frontal height field with a shallow forward component for grazing rays and fades the key behind the face. Its shadow switch controls the local nasal shadow. WebGL tests the whole mesh. Crops, highlights, contrast and style controls remain target specific. The SVG stays frontal during camera rotation. The low-level svgTarget(host) and webglTarget(canvas) also accept the same frame plus view as arguments to the function they return. Call dispose on the WebGL drawing function when retiring its canvas.
 
 ## Use in a local browser game
@@ -83,6 +101,16 @@ const {png,meta} = await person.bake({duration:2000, fps:8, size, fx});
 The studio and `person.bake` supply the geometry and rest pose for both Smart dithering options. Each defaults to zero when omitted. Set both to zero to skip the semantic pass. The original pose and timeline stay unchanged. A reference image is cached per drawing target and rebuilt when the actor, view or FX settings change.
 
 `ProceduralCharacters.processPixels(imageData, fx, depth)` mutates a single tile. Each tile has its own pattern origin and error buffers. The optional third argument holds one linear model Z per pixel, top row first, with larger values toward the viewer and NaN for background. After a draw, `webglTarget(canvas)`'s drawing function provides `readDepth(size)` for a square tile. SVG and calls without depth use luminance and alpha edges. A stand-alone RGBA tile lacks the rig data for Smart dithering.
+
+### Guide buffers
+
+After drawing a WebGL frame, `draw.readGuide(size, samples, {depth, kinds})` returns the requested planes. Both default to enabled. Set a plane to `false` to skip decoding it.
+
+- `depth` is a `Float32Array` of `size * size` entries. Odd sample counts place the depth sample at the output pixel centre.
+- `kinds` is a `Uint8Array` of `(size * samples) ** 2` entries. Each entry uses the index in the [shared material manifest](../rust/material-ids.json). Both planes start at the top-left corner and run left to right, one row at a time.
+- `svgTarget(host).guide(side)` returns a serialised material map after an SVG draw. Rasterise it at `side = size * samples` and decode the blue channel as `Math.round(blue / 12)` to obtain the same material plane. SVG guides provide material IDs only. Use RGBA alpha from the sprite for transparency.
+
+`featureMap(kinds, size, samples)` from `procedural-characters/core` reduces the material plane to tile-sized `ink`, `lift` and `regions` arrays. Pass that result as the optional fourth argument to `processPixels` to apply feature protection. Keep the image, depth and material plane aligned with the same frame and crop.
 
 ## Reading an exported sheet
 

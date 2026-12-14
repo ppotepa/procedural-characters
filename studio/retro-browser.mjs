@@ -1,15 +1,13 @@
+import { baselineCommit, withBaselineHtml } from "../tools/baseline-html.mjs";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {existsSync,readFileSync} from "node:fs";
-import {tmpdir} from "node:os";
+import {readFileSync} from "node:fs";
 import {join} from "node:path";
 import {inBrowser} from "./browser-test.mjs";
 
-const referenceDirectory=process.env.RETRO_REFERENCE_DIR||join(tmpdir(),"retro-baseline");
-const referencePath=join(referenceDirectory,"frames.json");
-const reference=existsSync(referencePath)?JSON.parse(readFileSync(referencePath,"utf8")):null;
+const referencePath=process.env.RETRO_REFERENCE_DIR ? join(process.env.RETRO_REFERENCE_DIR,"frames.json") : null;
+const archived=referencePath ? JSON.parse(readFileSync(referencePath,"utf8")) : null;
 const expectedKeys=2*6*3*2;
-if(reference)assert.equal(Object.keys(reference).length,expectedKeys,"K0 reference has 72 frame digests");
 
 const profiles=["vga","amiga","psx","neon","lcd","ink"];
 const times=[0,375,1250];
@@ -67,18 +65,18 @@ async function captureFrames({send,evaluate,until},url) {
 }
 
 await inBrowser(async context=>{
+  const reference=archived ?? await withBaselineHtml(url=>captureFrames(context,url));
+  assert.equal(Object.keys(reference).length,expectedKeys,"reference has 72 frame digests");
   const currentUrl=new URL("index.html",import.meta.url);
   const current=await captureFrames(context,currentUrl);
   assert.equal(Object.keys(current).length,expectedKeys,"captured 72 clean RGBA tiles");
 
-  if(reference) {
+  {
     const mismatches=[];
     for(const [key,digest] of Object.entries(current))if(reference[key]!==digest)mismatches.push(key);
     assert.equal(mismatches.length,0,
       `K0 clean tile comparison: ${expectedKeys-mismatches.length}/${expectedKeys} identical; first mismatches: ${mismatches.slice(0,4).join(", ")}`);
-    console.log(`K0 clean tiles: ${expectedKeys}/${expectedKeys} RGBA digests identical (${referencePath}).`);
-  } else {
-    console.log(`Historical comparison unavailable: no K0 archive at ${referenceDirectory}. Current controls ran as a standalone suite.`);
+    console.log(`K0 clean tiles: ${expectedKeys}/${expectedKeys} RGBA digests identical (${referencePath ?? baselineCommit}).`);
   }
 
   // Verify target-selector availability, forced PSX settings, and restoration of the stored dither on exit.

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hairSwing, manualAngles, settle } from "./sculpt-motion.js";
+import { hairSwing, manualAngles, settle } from "./editor/sculpt-motion.js";
 
 test("held head, lag, recoil, reversal and finite settlement",()=>{
   assert.deepEqual(hairSwing(()=>[48,-11]),[0,0]);

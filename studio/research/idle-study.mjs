@@ -7,8 +7,8 @@ import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {pathToFileURL} from "node:url";
 import {castFor} from "../portrait-player.js";
-import {idleAt} from "../portrait-identity.js";
-import {closedBlink} from "../human-expression.js";
+import {idleAt} from "../core/animation/portrait-identity.js";
+import {closedBlink} from "../core/animation/human-expression.js";
 import {steppedBlink} from "./idle-motion.js";
 
 async function bundle(entry) {

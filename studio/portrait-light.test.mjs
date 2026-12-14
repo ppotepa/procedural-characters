@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { LIGHTS, lightAxis, palette } from "./portrait-light.js";
+import { LIGHTS } from "./render/light-presets.js";
+import { lightAxis } from "./render/svg/light-projection.js";
+import { palette } from "./render/portrait-light.js";
 
 test("light ramps remain broad across frontal light and both former underlight singularities", () => {
   for (const [cx, cy, span] of [[200,619,187],[50,50,48],[.5,.46,.47]]) {

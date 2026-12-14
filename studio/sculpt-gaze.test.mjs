@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import faces from "./npc-faces.json" with {type:"json"};
-import { variants } from "./portrait-cast.js";
-import { makeHead } from "./sculpt-head.js";
-import { addEyes, attentionAt, eyeOffsets, orbitFrame } from "./sculpt-eyes.js";
-import { cameraParameters } from "./sculpt-render.js";
+import faces from "./core/character/npc-faces.json" with {type:"json"};
+import { variants } from "./core/character/portrait-cast.js";
+import { makeHead } from "./render/webgl/sculpt-head.js";
+import { addEyes } from "./render/webgl/sculpt-eyes.js";
+import { attentionAt } from "./core/animation/human-attention.js";
+import { eyeOffsets, orbitFrame } from "./render/webgl/eye-geometry.js";
+import { cameraParameters } from "./render/webgl/sculpt-render.js";
 
 const presets=faces.map((face,i)=>({face,gender:i%2?"female":"male"}));
 const neutral={gaze:0,vertical:0,yaw:0,pitch:0};

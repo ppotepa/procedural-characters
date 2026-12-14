@@ -1,16 +1,18 @@
-import { setupEffects,crop } from "./studio-fx.js";
-import { frameTime } from "./postfx.js";
-import { drawPortrait,portraitTile } from "./post-portrait.js";
-import { poseHairSwing, manualAngles } from "./sculpt-motion.js";
-import { samplePerformance, expressionAt, freezeFrame } from "./human-performance.js";
-import { normalizeIdle } from "./idle-profiles.js";
-import { phraseTimeline } from "./activity.js";
-import { moods,reactions } from "./portrait-performance.js";
-import { contactTarget } from "./sculpt-eyes.js";
-import { webglTarget } from "./sculpt-scene.js";
-import { svgTarget } from "./svg-target.js";
+import { bindPortraitTimeline } from "./editor/portrait-timeline.js";
+import { studioFrame } from "./editor/portrait-frame.js";
+import { setupPortraitCamera } from "./editor/portrait-camera.js";
+import { setupPortraitExport } from "./editor/portrait-export.js";
+import { setupEffects,crop } from "./editor/studio-fx.js";
+import { portraitTransport } from "./editor/portrait-transport.js";
+import { drawPortrait } from "./render/post-portrait.js";
+import { manualAngles } from "./editor/sculpt-motion.js";
+import { samplePerformance, expressionAt, freezeFrame } from "./core/animation/human-performance.js";
+import { normalizeIdle } from "./core/animation/idle-profiles.js";
+import { phraseTimeline } from "./core/animation/activity.js";
+import { moods,reactions } from "./core/animation/portrait-performance.js";
+import { webglTarget } from "./render/webgl/sculpt-scene.js";
+import { svgTarget } from "./render/svg/svg-target.js";
 
-const clamp=(a,b,c)=>Math.max(b,Math.min(c,a));
 const round=Math.round;
 
 // The rig consumes scalar controls and a few small vectors (hair and gaze).
@@ -68,8 +70,8 @@ export function startPortrait(studio) {
   get("beard").onchange=()=>{state.beard=get("beard").value;schedule();};
   let person,cast;
   const manual=manualAngles();
-  let spinRange=65,transition;
-  let playing=false,spinning=false,blinkStart=-Infinity,clock=null,spinTime=0,last=0,timeline;
+  const transport=portraitTransport();
+  let transition,timeline;
   for (const [section,key,label,min,max,value,unit] of sliders) {
     const row=document.createElement("label");
     row.className="slider";
@@ -82,7 +84,7 @@ export function startPortrait(studio) {
     const frontal=showcase && ["yaw","pitch","body"].includes(key);
     set(key,query.has(key)?Number(query.get(key)):frontal?0:value);
     get(key).oninput=()=>{
-      if(key==="yaw" && spinning) { spinning=false; get('spin').setAttribute('aria-pressed',false); }
+      if(key==="yaw" && transport.spinning) { transport.stopSpin(); get('spin').setAttribute('aria-pressed',false); }
       const x=state.yaw,y=state.pitch;
       set(key,get(key).valueAsNumber);
       manual.add(performance.now(),state.yaw-x,state.pitch-y);
@@ -104,7 +106,7 @@ export function startPortrait(studio) {
     person=cast.people[studio.index];
     manual.clear();
     transition=null;
-    clock=playing?0:null; blinkStart=-Infinity; schedule();
+    transport.seek(transport.playing?0:null); schedule();
   }
   let needsLink=true,dirty=true;
   function link() {
@@ -117,7 +119,7 @@ export function startPortrait(studio) {
     if(!state.shadows) params.set("shadows",0);
     if(state.beard!=="auto") params.set("beard",state.beard);
     effects.writeLink(params);
-    if(playing && get("action").value==="idle") params.set("live",1);
+    if(transport.playing && get("action").value==="idle") params.set("live",1);
     for(const key of ["hair","extras"]) if(state[key]) params.set(key,1);
     for(const [,key,,,,value] of sliders) {
       const current=get(key).valueAsNumber;
@@ -173,12 +175,9 @@ export function startPortrait(studio) {
   get("contact").onchange=()=>schedule();
   updateLook(query.get("aim")!=="1");
   function spin(value) {
-    if(!value && spinning) set("yaw",round(state.yaw));
-    if(value&&!playing) last=0;
+    if(!value && transport.spinning) set("yaw",round(state.yaw));
     manual.clear();
-    spinning=value;
-    spinRange=Math.max(65,Math.abs(state.yaw));
-    spinTime=Math.asin(state.yaw/spinRange)*2000;
+    transport.spin(value,state.yaw);
     get("spin").setAttribute("aria-pressed",value);
     schedule();
   }
@@ -187,7 +186,7 @@ export function startPortrait(studio) {
     target=next;
     updateFX();
     const flat=next==="svg";
-    if(flat && spinning) spin(false);
+    if(flat && transport.spinning) spin(false);
     for(const button of targets) button.setAttribute("aria-pressed",button.dataset.view===next);
     get("stage").dataset.view=next;
     for(const id of ["materials","rotations","spin","angles","pose"])
@@ -198,141 +197,30 @@ export function startPortrait(studio) {
     schedule();
   }
   for(const button of targets) button.onclick=()=>switchTarget(button.dataset.view);
-  get("spin").onclick=()=>spin(!spinning);
-  get("flip").onclick=()=>{set("azimuth",-state.azimuth);schedule();};
-  for(const [key,yaw] of [["front",0],["three",38],["profile",86]]) {
-    get(key).onclick=()=>{effects.invalidate();spin(false);set("yaw",yaw);set("pitch",0);set("roll",0);schedule();};
-  }
-  get("reset").onclick=()=>{
-    effects.invalidate();
-    spin(false);
-    for(const [section,key,,,,value] of sliders) {
-      if(section==="pose" || section==="light") set(key,value);
-    }
-    state.shadows=get("shadows").checked=true;
-    schedule();
-  };
-  let drag;
-  canvas.onpointerdown=e=>{
-    spin(false);
-    canvas.setPointerCapture(e.pointerId);
-    drag={x:e.clientX,y:e.clientY,yaw:state.yaw,pitch:state.pitch};
-  };
-  canvas.onlostpointercapture=()=>{drag=null;};
-  canvas.onpointermove=e=>{
-    if(!drag) return;
-    const x=state.yaw,y=state.pitch;
-    set("yaw",round(drag.yaw+(e.clientX-drag.x)*.42));
-    set("pitch",round(drag.pitch+(e.clientY-drag.y)*.17));
-    manual.add(performance.now(),state.yaw-x,state.pitch-y);
-    schedule();
-  };
-  function download(image,suffix="",name=person.name) {
-    const a=document.createElement("a");
-    a.href=image.toDataURL();
-    a.download=name.replace(" ","-")+"-"+suffix+(state.clay&&suffix!=="2D-"?"glina":"kolor")+".png";
-    a.click();
-  }
+  get("spin").onclick=()=>spin(!transport.spinning);
+  setupPortraitCamera({get,canvas,state,set,spin,sliders,manual,
+    invalidate:()=>effects.invalidate(),schedule});
   let frame,frameMotion;
-  get("save").onclick=async()=>{
-    if(!frame) return;
-    if(effects.enabled.checked) {
-      const current=target,label=frame.person.name;
-      const {size}=effects.settings();
-      // Capture the same input frame on both sides even when the SVG
-      // decoder is still working on a previous preview.
-      const {flat,mesh}=await effects.captureTiles(current,canvas,drawVector,meshTarget);
-      const output=document.createElement("canvas");
-      output.width=current==="both"?size*2:size;
-      output.height=size;
-      const ctx=output.getContext("2d");
-      if(flat)ctx.drawImage(flat,0,0);
-      if(mesh)ctx.drawImage(mesh,flat?size:0,0);
-      return download(output,"fx-"+size+"px-",label);
-    }
-    if(target==="webgl") return download(canvas);
-    // Copy the WebGL framebuffer and serialize the SVG before yielding.
-    const pair=target==="both", sheet=document.createElement("canvas");
-    sheet.width=pair?1600:800;
-    sheet.height=800;
-    const ctx=sheet.getContext("2d");
-    if(pair) ctx.drawImage(canvas,800,0);
-    const image=new Image(), label=frame.person.name;
-    image.src="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(drawVector.snapshot(800));
-    await image.decode();
-    ctx.drawImage(image,0,0,800,800);
-    download(sheet,pair?"2D-3D-":"2D-",label);
-  };
-  get("data").onclick=()=>{
-    if(!frame) return;
-    const a=document.createElement("a");
-    const {yaw,pitch,roll,body,distance,crop,azimuth,elevation,fill,shadows,extras,hair,beard,clay}=state;
-    const view={yaw,pitch,roll,body,distance,crop,azimuth,elevation,fill,shadows,extras,hair,beard,clay};
-    const file=new Blob([JSON.stringify({...frame,...frameMotion,view,postFX:effects.settings(),retro:effects.metadata()},null,2)],{type:"application/json"});
-    a.href=URL.createObjectURL(file);
-    a.download=frame.person.name.replace(" ","-")+"-frame.json";
-    a.click();
-    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-  };
-  get("angles").onclick=()=>{
-    if(!frame) return;
-    const strip=document.createElement("canvas");
-    const {size,fx}=effects.settings();
-    const side=effects.enabled.checked?size:canvas.width;
-    strip.width=side*3; strip.height=side;
-    const ctx=strip.getContext("2d");
-    for(const [i,yaw] of [0,38,86].entries()) {
-      draw(frame,{...state,yaw,pitch:0,roll:0},{size,fx});
-      ctx.drawImage(effects.enabled.checked?portraitTile(meshTarget,canvas,size,fx):canvas,side*i,0);
-    }
-    draw(frame,state,{size,fx});
-    download(strip,"3x-");
-  };
   let emotion=get("emotion").value;
   get("emotion").onchange=()=>{
-    transition=playing?{from:expressionAt(emotion,clock,transition),start:clock}:null;
+    transition=transport.playing?{from:expressionAt(emotion,transport.time,transition),start:transport.time}:null;
     emotion=get("emotion").value;
     schedule();
   };
   function play(value) {
-    if(value&&!spinning) last=0;
-    if(value && clock===null) clock=0;
-    playing=value;
+    transport.play(value);
     get("motion").dataset.playing=String(value);
     get("motion").textContent=value?"Pauza":"Animuj";
     schedule();
   }
-  get("motion").onclick=()=>play(!playing);
+  get("motion").onclick=()=>play(!transport.playing);
   function seek(time) {
     effects.invalidate();
     spin(false);
     play(false);
-    blinkStart=-Infinity;
-    clock=time;
+    transport.seek(time);
   }
-  get("time").oninput=()=>{
-    const time=get("time").valueAsNumber;
-    const fps=studio.clock.fps;
-    // The slider stores whole milliseconds. Recover a fractional frame it
-    // displayed rounded down, while keeping other seeks at their input time.
-    const sample=frameTime(time+.5,fps);
-    seek(fps && round(sample)===time?sample:time);
-  };
-  get("time").onkeydown=event=>{
-    const fps=studio.clock.fps;
-    if(!fps || event.altKey || event.ctrlKey || event.metaKey) return;
-    const direction={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[event.key];
-    if(!direction) return;
-    event.preventDefault();
-    // A native 1 ms nudge would immediately snap back to the same frame.
-    // Update the range synchronously so rapid key repeats each take one step.
-    const range=event.currentTarget;
-    const index=round(range.valueAsNumber*fps/1000);
-    const next=clamp(index+direction,0,Math.floor(Number(range.max)*fps/1000));
-    const time=next*1000/fps;
-    range.value=round(time);
-    seek(time);
-  };
+  bindPortraitTimeline(get("time"),()=>studio.clock.fps,seek);
   get("rest").onclick=()=>{
     get("action").value="idle";
     get("contact").disabled=!get("autoLook").checked;
@@ -344,7 +232,7 @@ export function startPortrait(studio) {
     updateFX();
     seek(null);
   };
-  get("blink").onclick=()=>{blinkStart=performance.now(); schedule();};
+  get("blink").onclick=()=>{transport.blink(performance.now()); schedule();};
   function activity(run=true) {
     const mode=get("action").value;
     get("contact").disabled=!get("autoLook").checked || mode==="typing";
@@ -354,7 +242,7 @@ export function startPortrait(studio) {
     timeline=phraseTimeline(get("phrase").value,mode==="typing",get("language").value);
     get("time").max=mode==="idle"?20000:timeline.duration;
     transition=null;
-    clock=0;
+    transport.restart();
     updateFX();
     play(run);
   }
@@ -371,17 +259,6 @@ export function startPortrait(studio) {
       contact:get("autoLook").checked&&get("contact").checked,
       idleProfile:normalizeIdle(studio.idleProfile),stepMs};
   }
-  function studioFrame(model,options,time,view,live) {
-    const pose=samplePerformance(model,{...options,time});
-    if(options.contact && options.mode!=="typing") pose.target=contactTarget(view,pose);
-    const turn=live?.spinning?ago=>spinRange*Math.sin((spinTime-ago)/2000):undefined;
-    const swing=view.hair && (time!==null||live?.moving)?poseHairSwing(
-      ago=>!ago||time===null?pose:samplePerformance(model,{...options,time:Math.max(0,time-ago)}),
-      {weight:options.idleProfile.weights.hair,turn,impulse:live?.impulse},
-    ):[0,0];
-    if(live?.elapsed>=0 && live.elapsed<225)pose.blink=Math.sin(Math.PI*live.elapsed/225)**2;
-    return freezeFrame(model,time,{...pose,hairSwing:swing});
-  }
   let previousTick;
   const effects=setupEffects(studio,schedule,stepMs=>{
     const model=person,view={...state},options=sceneOptions(view,stepMs);
@@ -389,43 +266,40 @@ export function startPortrait(studio) {
     return {id:model.id,index:model.actorIndex+1,view,idleProfile:options.idleProfile,
       sample:time=>studioFrame(model,options,time,view)};
   },query);
+  setupPortraitExport({get,canvas,state,effects,drawVector,draw,
+    current:()=>({frame,frameMotion,target,meshTarget})});
   if(effects.enabled.checked || query.has("fx"))selectPanel(get("fxTab"));
   function paint(now) {
-    if(dialog.open||get("sheet").open) {last=0;return;}
+    if(dialog.open||get("sheet").open) {transport.resetTick();return;}
     const fps=+effects.fps.value;
-    const delta=last?Math.max(0,now-last):0;
-    effects.advanceScreen(playing||spinning ? delta : 0);
-    const elapsed=now-blinkStart;
+    effects.advanceScreen(transport.screenDelta(now));
     const settling=manual.active(now) && state.hair;
-    if(!fps && (playing||spinning)&&last&&delta<32 && elapsed>230) {schedule(false);return;}
-    last=now;
-    if(playing)clock+=fps?delta:Math.min(180,delta);
-    if(spinning)spinTime+=fps?delta:Math.min(180,delta);
-    const tick=frameTime(playing?clock:spinning?spinTime:now,fps);
+    const sample=transport.advance(now,fps);
+    if(!sample) {schedule(false);return;}
+    const {elapsed,tick,time,yaw}=sample;
     if(fps && previousTick===tick && !dirty && !settling && elapsed>240) {
-      if(playing||spinning)schedule(false);
+      if(transport.running)schedule(false);
       return;
     }
-    const previous=!dirty && playing && !spinning && !settling && frame?.person===person ? frame.pose : null;
+    const previous=!dirty && transport.playing && !transport.spinning && !settling && frame?.person===person ? frame.pose : null;
     previousTick=tick;dirty=false;
-    if(spinning) {
-      const yaw=spinRange*Math.sin(frameTime(spinTime,fps)/2000);
+    if(transport.spinning) {
       set("yaw",round(yaw));
       state.yaw=yaw;
     }
     const stepMs=fps?1000/fps:0;
     const options={...sceneOptions(state,stepMs),transition};
     const mode=options.mode;
-    const time=frameTime(clock,fps);
-    frame=studioFrame(person,options,time,state,{spinning,moving:spinning||settling,elapsed,impulse:manual.impulse(now)});
+    frame=studioFrame(person,options,time,state,{turn:transport.spinning?transport.yawBefore:undefined,
+      moving:transport.spinning||settling,elapsed,impulse:manual.impulse(now)});
     frameMotion={idleProfile:options.idleProfile,stepMs};
     state.hairSwing=frame.pose.hairSwing;
     const range=get("time"), shown=round(time??0);
     const interval=mode==="idle"?20000:timeline.duration;
-    if(shown>Number(range.max) || clock===null) range.max=interval*Math.max(1,Math.ceil(shown/interval));
+    if(shown>Number(range.max) || transport.time===null) range.max=interval*Math.max(1,Math.ceil(shown/interval));
     range.value=shown;
     get("timeOut").value=(shown/1000).toFixed(2).replace(".",",")+" s";
-    if(!spinning && needsLink) {link();needsLink=false;}
+    if(!transport.spinning && needsLink) {link();needsLink=false;}
     // Keep the playhead and JSON frame current through a hold. User input,
     // including FX edits and seeks, always requests a fresh render.
     if(previous && samePose(previous,frame.pose)) {schedule(false);return;}
@@ -439,7 +313,7 @@ export function startPortrait(studio) {
       }
     }
     const optionsFX=effects.enabled.checked?effects.settings():null;
-    if(target!=="webgl")drawPortrait(drawVector,null,frame,{...state,playing},optionsFX,crop);
+    if(target!=="webgl")drawPortrait(drawVector,null,frame,{...state,playing:transport.playing},optionsFX,crop);
     if(target!=="svg") {
       draw(frame,state,optionsFX);
       mini.clearRect(0,0,64,64);
@@ -447,7 +321,7 @@ export function startPortrait(studio) {
     }
     effects.render(target,canvas,drawVector,meshTarget,person).catch(e=>{get("error").hidden=false;get("error").textContent=e.message;});
     get("badge").textContent=person.name+(target==="svg"?"":"  /  "+round(state.yaw)+"°");
-    if(playing||spinning||settling||elapsed<240) schedule(false);
+    if(transport.running||settling||elapsed<240) schedule(false);
   }
   // Paint a single thumbnail per frame. Only the open contact sheet uses
   // a second context. Its clock and pose are independent of the live view.
@@ -494,7 +368,7 @@ export function startPortrait(studio) {
     nextThumb=requestAnimationFrame(next);
   };
   get("close").onclick=()=>dialog.close();
-  dialog.onclose=()=>{cancelAnimationFrame(nextThumb);last=0;schedule();};
+  dialog.onclose=()=>{cancelAnimationFrame(nextThumb);transport.resetTick();schedule();};
   get("fine").open=sliders.some(([section,key])=>section==="muscles"&&state[key]);
   choose();material(state.clay);switchTarget(target);
   if((showcase || query.get("live")==="1") && !matchMedia("(prefers-reduced-motion: reduce)").matches) play(true);
@@ -502,7 +376,7 @@ export function startPortrait(studio) {
   return {
     seek,
     pause() {
-      if(spinning) spin(false);
+      if(transport.spinning) spin(false);
       play(false);
     },
     sampleIdle(time,stepMs) {
@@ -512,16 +386,16 @@ export function startPortrait(studio) {
     update(change) {
       if(change.idle || change.cast || change.index || change.fps || change.line) effects.invalidate();
       if(change.cast || change.index) choose();
-      if(change.line && get("action").value!=="idle") activity(playing);
+      if(change.line && get("action").value!=="idle") activity(transport.playing);
       if(change.fps) updateFX();
-      if(!change.idle || change.cast || change.index || change.line || change.fps) last=0;
+      if(!change.idle || change.cast || change.index || change.line || change.fps) transport.resetTick();
       schedule();
     },
     suspend() {
       effects.invalidate();
       if(dialog.open) dialog.close();
       if(get("sheet").open) get("sheet").close();
-      last=0;
+      transport.resetTick();
     },
     dispose() {
       effects.dispose();

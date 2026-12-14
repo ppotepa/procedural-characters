@@ -1,8 +1,8 @@
 // Study only. Neutral, silent portraits. Nothing here changes the studio API.
-import {samplePerformance} from "../human-performance.js";
-import {attentionAt} from "../human-attention.js";
-import {idleAt} from "../portrait-identity.js";
-import {hairSwing} from "../sculpt-motion.js";
+import {samplePerformance} from "../core/animation/human-performance.js";
+import {attentionAt} from "../core/animation/human-attention.js";
+import {idleAt} from "../core/animation/portrait-identity.js";
+import {hairSwing} from "../editor/sculpt-motion.js";
 
 export const channels = {
   blink:"Mruganie", eyes:"Spojrzenia", turn:"Obrót głowy", tilt:"Przechył głowy",

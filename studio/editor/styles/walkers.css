@@ -1,0 +1,9 @@
+/* Walking sprites */
+.walkers{grid-template-columns:minmax(0,1fr);gap:12px}
+.walkers .row{gap:15px;padding:12px}
+.walkers .portrait{aspect-ratio:1;width:min(100%,185px);margin:10px auto;overflow:hidden}
+.walkers canvas{display:block;width:100%;aspect-ratio:3/2;image-rendering:pixelated;background:#3a4543}
+.walkers article button{display:block;width:100%;border:0;border-bottom:1px solid var(--line);box-shadow:none}
+.walkers article footer,#walkPages{justify-content:center;gap:24px}
+#walkInfo{margin-left:auto;color:var(--muted)}
+.credit{font-size:12px;text-align:right;overflow-wrap:anywhere}

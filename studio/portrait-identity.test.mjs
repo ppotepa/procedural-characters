@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { identityFor, idleAt, perform } from "./portrait-identity.js";
+import { identityFor, idleAt, perform } from "./core/animation/portrait-identity.js";
 
 test("identity is stable per actor key and frozen", () => {
   const a = identityFor("painted:npc:marek");
