@@ -1,114 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {smartCheck} from "./smart-fx-browser.mjs";
+import {inBrowser} from "./browser-test.mjs";
 
-const chromePath = [
-  process.env.CHROME_PATH,
-  "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-].find(candidate => candidate && existsSync(candidate));
-assert(chromePath, "Chrome or Edge is required. Set CHROME_PATH to override discovery.");
-
-const scratch = mkdtempSync(join(tmpdir(), "painted-sculpt-browser-"));
-const profile = join(scratch, "profile");
-const downloads = join(scratch, "downloads");
-mkdirSync(profile);
-mkdirSync(downloads);
-const chrome = spawn(chromePath, [
-  "--headless=new", "--remote-debugging-port=0", "--no-first-run",
-  "--no-default-browser-check", "--enable-unsafe-swiftshader",
-  `--user-data-dir=${profile}`, "about:blank",
-], { stdio: "ignore" });
-let ws;
-let launchError;
-chrome.on("error", error => { launchError = error; });
-
-async function until(check, label, attempts = 120) {
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    if (await check()) return;
-    await sleep(100);
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-try {
-  const portFile = join(profile, "DevToolsActivePort");
-  let endpoint;
-  await until(async () => {
-    if (launchError) throw launchError;
-    if (chrome.exitCode !== null) throw new Error(`Browser exited with code ${chrome.exitCode}`);
-    if (!existsSync(portFile)) return false;
-    const port = readFileSync(portFile, "utf8").split(/\r?\n/, 1)[0];
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
-      endpoint = (await response.json()).find(target => target.type === "page")?.webSocketDebuggerUrl;
-    } catch { return false; }
-    return Boolean(endpoint);
-  }, "the browser DevTools endpoint");
-
-  ws = new WebSocket(endpoint);
-  await new Promise((resolveOpen, reject) => {
-    ws.addEventListener("open", resolveOpen, { once: true });
-    ws.addEventListener("error", reject, { once: true });
-  });
-  const errors = [];
-  const pending = new Map();
-  let nextId = 0;
-  ws.addEventListener("message", event => {
-    const message = JSON.parse(event.data);
-    pending.get(message.id)?.(message);
-    if (message.method === "Runtime.exceptionThrown") {
-      const details = message.params.exceptionDetails;
-      errors.push(details.exception?.description ?? details.text);
-    }
-    if (message.method === "Log.entryAdded" && message.params.entry.level === "error") {
-      errors.push(message.params.entry.text);
-    }
-  });
-
-  async function send(method, params = {}, timeout = 30000) {
-    const id = ++nextId;
-    return new Promise((resolveResult, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`DevTools command timed out: ${method}`));
-      }, timeout);
-      pending.set(id, response => {
-        clearTimeout(timer);
-        pending.delete(id);
-        if (response.error) reject(new Error(`${method}: ${response.error.message}`));
-        else resolveResult(response.result);
-      });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async function evaluate(expression, timeout = 30000) {
-    const result = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, timeout);
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    }
-    return result.result.value;
-  }
-
-  await send("Runtime.enable");
-  await send("Page.enable");
-  await send("Log.enable");
-  await send("Page.setDownloadBehavior", { behavior: "allow", downloadPath: downloads });
-  await send("Emulation.setDeviceMetricsOverride", { width: 1366, height: 900, deviceScaleFactor: 1, mobile: false });
-
-  const url = new URL("sculpt.html#seed=2s6ur5&actor=2", import.meta.url);
+await inBrowser(async ({send,evaluate,until,downloads}) => {
+  const url = new URL("index.html#seed=2s6ur5&actor=2", import.meta.url);
   const navigation = await send("Page.navigate", { url: url.href });
   assert.equal(navigation.errorText, undefined);
   await until(() => evaluate(`document.readyState === "complete" && Boolean(document.querySelector("#portrait")) && document.querySelector("#badge")?.textContent.trim().length > 0`), "the sculpt canvas and first portrait", 300);
   assert.equal(await evaluate(`location.protocol`), "file:", "page opens from file://");
-  assert.equal(await evaluate(`location.hash`), "#seed=2s6ur5&actor=2", "initial seed and actor survive URL normalization");
+  assert.equal(await evaluate(`location.hash`), "#tab=portrait&seed=2s6ur5&actor=2", "initial seed and actor survive URL normalization");
   assert.equal(await evaluate(`document.querySelector("#error").hidden`), true, "WebGL renderer starts without a page error");
   assert.equal(await evaluate(`document.querySelectorAll("#actor option").length`), 20, "twenty actor choices are available");
 
@@ -227,7 +131,7 @@ try {
   assert.ok(await evaluate("document.getElementById('beard').offsetWidth>0"));
   await evaluate("document.getElementById('faceTab').click()");
   await selectValue("actor",13);
-  assert.equal(await evaluate("new URLSearchParams(document.getElementById('expressionLink').hash.slice(1)).get('actor')"),"13");
+  assert.equal(await evaluate("new URLSearchParams(document.getElementById('tab-expressions').hash.slice(1)).get('actor')"),"13");
   await render("long hair");
   const swing=()=>evaluate(`(()=>{
     const gl=document.getElementById('portrait').getContext('webgl2');
@@ -374,7 +278,7 @@ try {
   assert.equal(await tile(),initialTile);
   assert.ok(await evaluate("location.hash.includes('view=svg') && !document.getElementById('portrait').offsetWidth"));
   assert.equal(await mouth(),sharedMouth);
-  await send("Page.navigate",{url:new URL("conversation.html",import.meta.url).href});
+  await send("Page.navigate",{url:new URL("index.html#tab=conversation",import.meta.url).href});
   await until(()=>evaluate("!!document.querySelector('#friend svg') && typeof ProceduralCharacters!=='undefined'"),"embedded player");
   await changeInput("seek",1210);
   const dialogueTime=await evaluate("document.getElementById('seek').valueAsNumber");
@@ -419,7 +323,16 @@ try {
       ctx.drawImage(bitmap,0,0);
       bitmap.close();
       const colors=meta.frames.map(({x,y})=>ctx.getImageData(x,y,64,64).data.reduce((sum,v)=>sum+v,0));
-      baked.push({meta,animated:new Set(colors).size>1,visible:colors.every(v=>v>0)});
+      const lcd=await p.bake({duration:250,fps:8,size:64,fx:api.fxProfiles.lcd.fx});
+      const smart=await createImageBitmap(lcd.png);
+      ctx.clearRect(0,0,sampler.width,sampler.height);
+      ctx.drawImage(smart,0,0);
+      smart.close();
+      const palette=new Set();
+      const pixels=ctx.getImageData(0,0,128,64).data;
+      for(let i=0;i<pixels.length;i+=4)if(pixels[i+3])palette.add(pixels[i]);
+      baked.push({meta,animated:new Set(colors).size>1,visible:colors.every(v=>v>0),
+        lcd:lcd.meta.fx.stability>0&&palette.size===4});
     }
     mesh.renderFrame(frame);
     const same=photo===mesh.snapshot();
@@ -430,7 +343,7 @@ try {
   assert.equal(result.seam,sharedMouth);
   assert.equal(result.hash,shared.hash);
   assert.ok(result.closed && result.changed && result.same);
-  assert.ok(result.baked.every(b=>b.animated && b.visible));
+  assert.ok(result.baked.every(b=>b.animated && b.visible && b.lcd));
   assert.deepEqual(result.baked[0].meta,result.baked[1].meta);
   // A changed hash cannot establish direction. Compare mirrored cheek
   // patches on a fixed frontal crop, with face accessories removed.
@@ -474,14 +387,156 @@ try {
   const lighting=await evaluate("("+lightProbe.toString()+")()",90000);
   for(const kind of ["svg","webgl"]) assert.equal(lighting[kind].flips,20,kind+" cheek lighting");
   console.log("Directional cheek contrast",lighting);
-  assert.deepEqual(errors, [], `Chrome JavaScript errors: ${errors.join("; ")}`);
+  await send("Page.navigate",{url:new URL("index.html#seed=2s6ur5&actor=10&view=both&color=1&extras=1&hair=1&yaw=0&pitch=0&body=0&fx=vga",import.meta.url).href});
+  await until(()=>evaluate("!!document.querySelector('#fxVector canvas')"),"PostFX profile link");
+  assert.equal(await evaluate("document.querySelector('#fxProfiles [aria-pressed=true]').dataset.profile"),"vga");
+  const screenshot=await send("Page.captureScreenshot",{format:"png"});
+  writeFileSync(join(tmpdir(),"portrait-fx-studio.png"),Buffer.from(screenshot.data,"base64"));
+  const profileProbe=async()=>{
+    const get=id=>document.getElementById(id);
+    const pair=()=>["fxVector","fxMesh"].map(id=>get(id).firstChild);
+    const update=async button=>{
+      const old=pair()[0];
+      button.click();
+      while(pair()[0]===old)await new Promise(resolve=>requestAnimationFrame(resolve));
+      return pair();
+    };
+    const fps=get("fps").value;
+    const card=document.createElement("canvas");
+    card.width=1584;card.height=648;
+    const c=card.getContext("2d");
+    c.imageSmoothingEnabled=false;
+    c.fillStyle="#10151d";c.fillRect(0,0,card.width,card.height);
+    const samples=[];
+    for(const [index,button] of [...get("fxProfiles").children].entries()) {
+      const tiles=await update(button);
+      const x=8+(index%3)*524,y=8+Math.floor(index/3)*320;
+      c.fillStyle="#1a242e";c.fillRect(x,y,520,316);
+      c.fillStyle="#f4d28c";c.font="bold 19px Tahoma";
+      c.fillText(button.textContent,x+16,y+34);
+      c.font="15px Tahoma";c.fillStyle="#c1ced2";c.textAlign="right";
+      c.fillText(tiles[0].width+" px   /   "+get("fxDither").selectedOptions[0].textContent,x+504,y+33);
+      c.textAlign="left";
+      const pixels=tiles.map((tile,i)=>{
+        const left=x+4+256*i;
+        const bg=c.createRadialGradient(left+115,y+155,10,left+115,y+155,212);
+        bg.addColorStop(0,"#50616b");bg.addColorStop(1,"#24313b");
+        c.fillStyle=bg;c.fillRect(left,y+54,256,256);
+        c.drawImage(tile,left,y+54,256,256);
+        c.fillStyle="#dbe4e9";c.font="bold 14px Consolas";
+        c.fillText(i?"3D":"2D",left+11,y+76);
+        return tile.toDataURL();
+      });
+      samples.push({key:button.dataset.profile,size:tiles[0].width,fps:get("fps").value,
+        valid:tiles.every(t=>t.width===+get("fxSize").value)&&pixels[0]!==pixels[1],
+        paletteAvailable:!get("fxPalette").disabled,
+        ditherLocked:get("fxDither").disabled,
+        levelsLocked:get("fxLevels").disabled,
+        dither:get("fxDither").value,levels:+get("fxLevels").value});
+      if(button.dataset.profile==="vga") {
+        const flat=await update(get("fxDepth"));
+        if(flat[0].toDataURL()!==pixels[0]||flat[1].toDataURL()===pixels[1])throw Error("Unexpected depth mask");
+        const restored=await update(button);
+        if(restored.some((t,i)=>t.toDataURL()!==pixels[i]))throw Error("Profile is not repeatable");
+      }
+    }
+    return {fps,samples,png:card.toDataURL().split(",")[1],gl:get("portrait").getContext("webgl2").getError()};
+  };
+  const profiles=await evaluate("("+profileProbe.toString()+")()",60000);
+  assert.equal(profiles.gl,0);
+  assert.deepEqual(profiles.samples.map(s=>s.size),[128,96,192,128,64,128]);
+  assert(profiles.samples.every(s=>s.valid&&s.fps===profiles.fps));
+  const psxSample=profiles.samples.find(s=>s.key==="psx");
+  assert.deepEqual({paletteAvailable:psxSample.paletteAvailable,ditherLocked:psxSample.ditherLocked,
+    levelsLocked:psxSample.levelsLocked,dither:psxSample.dither,levels:psxSample.levels},
+    {paletteAvailable:true,ditherLocked:true,levelsLocked:true,dither:"psx",levels:32},
+    "PSX keeps the target selector available and forces its matrix and 32 levels");
+  const vgaSample=profiles.samples.find(s=>s.key==="vga");
+  assert.equal(vgaSample.ditherLocked,false,"the regular dither selector unlocks after PSX");
+  assert.equal(vgaSample.levelsLocked,true,"palette profiles keep custom RGB levels locked after PSX");
+  const preview=join(tmpdir(),"portrait-fx-profiles.png");
+  writeFileSync(preview,Buffer.from(profiles.png,"base64"));
+  await selectValue("actor",3);
+  await render("second actor for PostFX");
+  const alternate=await evaluate("("+profileProbe.toString()+")()",60000);
+  assert.notEqual(alternate.png,profiles.png);
+  assert.equal(alternate.gl,0);
+  writeFileSync(join(tmpdir(),"portrait-fx-alternate.png"),Buffer.from(alternate.png,"base64"));
+  for(const [button,columns] of [["save",2],["angles",3]]) {
+    const before=new Set(pngFiles());
+    await evaluate("document.getElementById('"+button+"').click()");
+    const exported=await newPng(before,"processed "+button);
+    assert.deepEqual([exported.width,exported.height],[128*columns,128]);
+  }
+  await evaluate("document.getElementById('retroGallery').open=true");
+  await send("Emulation.setDeviceMetricsOverride",{width:375,height:812,deviceScaleFactor:1,mobile:true});
+  assert(await evaluate("document.documentElement.scrollWidth<=innerWidth && [...document.querySelectorAll('#fxProfiles button')].every(b=>b.offsetWidth>60)"));
+  await send("Emulation.setDeviceMetricsOverride",{width:1366,height:900,deviceScaleFactor:1,mobile:false});
+  console.log("Six looks, VGA replay, depth toggle and shared FPS passed.",preview);
+  await smartCheck(evaluate);
+  // Decode the exported PNG and compare the first sprite with the live FX preview.
+  const fxProbe=async(profile)=>{
+   const get=id=>document.getElementById(id);
+   const wait=ms=>new Promise(r=>setTimeout(r,ms));
+   get("actor").value="0";get("actor").dispatchEvent(new Event("change"));
+   get("fxTab").click();get("fxPixel").click();
+   if(profile) {
+     document.querySelector('[data-profile="'+profile+'"]').click();
+     get("fxDuration").value="0.5";
+     get("fxDuration").dispatchEvent(new Event("input",{bubbles:true}));
+   }
+   const side=+get("fxSize").value;
+   get("action").value="speech";get("action").dispatchEvent(new Event("change"));
+   await wait(180);
+   const old=get("fxVector").firstChild;
+   get("time").value=0;get("time").dispatchEvent(new Event("input"));
+   for(let n=0;n<80&&get("fxVector").firstChild===old;n++)await wait(80);
+   await wait(250);
+   const data=[];
+   for(const renderer of ['svg','webgl']){
+    get('fxSource').value=renderer;
+    get('fxBake').click();
+    for(let i=0;i<200 && get("sheetResult").hidden && !get("sheetProgress").hidden;i++)await wait(80);
+    if(get('sheetResult').hidden)throw Error(get("sheetStatus").textContent);
+    const c=get("sheetGrid").firstChild;
+    const meta=await (await fetch(get('sheetJSON').href)).json();
+    const tile=get(renderer==="svg"?"fxVector":"fxMesh").firstChild;
+    if(!tile) throw Error(renderer+' '+get('error').textContent+' '+get('stage').dataset.view);
+    const pixels=tile.getContext('2d').getImageData(0,0,side,side).data;
+    const png=await (await fetch(get("sheetPNG").href)).blob();
+    const img=await createImageBitmap(png);
+    const test=document.createElement('canvas');test.width=img.width;test.height=img.height;
+    test.getContext("2d").drawImage(img,0,0);
+    const first=test.getContext("2d").getImageData(0,0,side,side).data;
+    const err=pixels.filter((v,i)=>v!==first[i]).length;
+    const decoded=test.getContext("2d").getImageData(0,0,img.width,img.height).data;
+    const palette=new Set();let transparent=0;
+    for(let j=0;j<decoded.length;j+=4){
+      if(!decoded[j+3])transparent++;else palette.add(decoded.slice(j,j+3).join(","));
+    }
+    await wait(160);
+    const moving=new Set(meta.frames.map(({x,y})=>c.getContext('2d').getImageData(x,y,side,side).data.join(','))).size;
+    data.push({meta,err,transparent,colors:palette.size,moving,width:img.width});
+    get('sheetClose').click();await wait(150);
+   }
+   return data;
+  };
+
+  const sheets=await evaluate("("+fxProbe.toString()+")()",90000);
+  for(const {meta,err,transparent,colors,moving,width} of sheets) {
+    assert.deepEqual([meta.fps,meta.size,meta.frames.length,width],[8,64,16,256]);
+    assert.equal(err,0,"preview and sheet must match");
+    assert.ok(transparent>0&&colors>=3&&colors<=16&&moving>1);
+  }
+  assert.deepEqual(sheets[0].meta.frames,sheets[1].meta.frames);
+  const vga=await evaluate("("+fxProbe.toString()+")('vga')",60000);
+  for(const {meta,err,transparent,colors,moving,width} of vga) {
+    assert.deepEqual([meta.fps,meta.size,meta.frames.length,width],[8,128,4,256]);
+    assert.equal(meta.fx.depth,true);
+    assert.equal(meta.fx.palette,"vga");
+    assert.equal(err,0,"VGA preview and sheet must match");
+    assert.ok(transparent>0&&colors>=3&&colors<=32&&moving>1);
+  }
+  console.log("8 FPS Pixel and VGA previews match both sprite sheets.");
   console.log("Browser checks passed for SVG, WebGL, paired PNG, controls, three angles, shared frame replay and both sprite sheets.");
-} finally {
-  ws?.close();
-  chrome.kill();
-  await Promise.race([new Promise(resolveExit => chrome.once("exit", resolveExit)), sleep(2000)]);
-  const scratchPath = resolve(scratch);
-  const tempPath = resolve(tmpdir());
-  assert(scratchPath.startsWith(tempPath), "refusing to remove a path outside the temporary directory");
-  rmSync(scratchPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-}
+});

@@ -14,7 +14,8 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test \"studio/*.test.mjs\"",
-    "test:browser": "node studio/sculpt-browser.mjs && node studio/style-smoke.mjs",
+    "test:browser": "node studio/studio-browser.mjs && node studio/sculpt-browser.mjs && node studio/style-smoke.mjs",
+    "test:idle": "node studio/idle-browser.mjs",
     "audit:portraits": "node studio/run-portrait-audit.mjs",
     "check": "npm run build && npm test && npm run test:browser"
   },

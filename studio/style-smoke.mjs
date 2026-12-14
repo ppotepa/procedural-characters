@@ -1,102 +1,29 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import {inBrowser} from "./browser-test.mjs";
 
-const chromePath = [
-  process.env.CHROME_PATH,
-  "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-].find(candidate => candidate && existsSync(candidate));
-assert(chromePath, "Chrome or Edge is required. Set CHROME_PATH to override discovery.");
 const output = process.argv[2] ?? join(tmpdir(), "painted-style-lab.png");
-const profile = mkdtempSync(join(tmpdir(), "painted-style-chrome-"));
-const chrome = spawn(chromePath, [
-  "--headless=new", "--remote-debugging-port=0", "--no-first-run",
-  "--no-default-browser-check", `--user-data-dir=${profile}`, "about:blank",
-], { stdio: "ignore" });
-let ws;
-let launchError;
-chrome.on("error", error => { launchError = error; });
-
-async function until(check, label) {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (await check()) return;
-    await sleep(100);
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-try {
-  const portFile = join(profile, "DevToolsActivePort");
-  let endpoint;
-  await until(async () => {
-    if (launchError) throw launchError;
-    if (chrome.exitCode !== null) throw new Error(`Browser exited with code ${chrome.exitCode}`);
-    if (!existsSync(portFile)) return false;
-    const port = readFileSync(portFile, "utf8").split(/\r?\n/, 1)[0];
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1000) });
-      endpoint = (await response.json()).find(target => target.type === "page")?.webSocketDebuggerUrl;
-    } catch {
-      return false;
-    }
-    return Boolean(endpoint);
-  }, "the browser's DevTools endpoint");
-
-  ws = new WebSocket(endpoint);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve, { once: true });
-    ws.addEventListener("error", reject, { once: true });
-  });
-  const errors = [];
-  const pending = new Map();
-  let nextId = 0;
-  ws.addEventListener("message", event => {
-    const message = JSON.parse(event.data);
-    pending.get(message.id)?.(message);
-    if (message.method === "Runtime.exceptionThrown") {
-      const details = message.params.exceptionDetails;
-      errors.push(details.exception?.description ?? details.text);
-    }
-  });
-  async function send(method, params = {}) {
-    const id = ++nextId;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`DevTools command timed out: ${method}`));
-      }, 5000);
-      pending.set(id, response => {
-        clearTimeout(timer);
-        pending.delete(id);
-        if (response.error) reject(new Error(`${method}: ${response.error.message}`));
-        else resolve(response.result);
-      });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  async function evaluate(expression) {
-    const result = await send("Runtime.evaluate", { expression, returnByValue: true });
-    if (result.exceptionDetails) {
-      throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-    }
-    return result.result.value;
-  }
+await inBrowser(async ({send,evaluate,until,downloads}) => {
   async function open(file, selector) {
     const url = new URL(file, import.meta.url);
     const result = await send("Page.navigate", { url: url.href });
     assert.equal(result.errorText, undefined);
     await until(() => evaluate(`
-      location.href === ${JSON.stringify(url.href)} &&
+      location.pathname === ${JSON.stringify(url.pathname)} &&
+      new URLSearchParams(location.hash.slice(1)).get("tab") === ${JSON.stringify(new URLSearchParams(url.hash.slice(1)).get("tab"))} &&
       document.readyState === "complete" &&
       Boolean(document.querySelector(${JSON.stringify(selector)}))
     `), file);
+  }
+  async function switchCast() {
+    await evaluate(`{
+      const selector = document.querySelector("#castMode");
+      selector.value = selector.value === "npc" ? "base" : "npc";
+      selector.dispatchEvent(new Event("change"));
+    }`);
   }
   async function gallery(expected) {
     const result = await evaluate(`Array.from(document.querySelectorAll("#gallery article"), card =>
@@ -131,10 +58,7 @@ try {
     }
   }
 
-  await send("Runtime.enable");
-  await send("Page.enable");
-  await send("Emulation.setDeviceMetricsOverride", { width: 1366, height: 900, deviceScaleFactor: 1, mobile: false });
-  await open("styles.html", "#gallery article svg");
+  await open("index.html#tab=styles", "#gallery article svg");
   await gallery(4);
   await checkAnatomy(4);
 
@@ -269,8 +193,8 @@ try {
     for (const edge of ["min", "max"]) await checkAnimatedGallery(mode, edge);
   }
   console.log("Geometry sliders, reset and animated extremes passed for four actors in A/B.");
-  await send("Browser.setDownloadBehavior", {behavior:"allow",downloadPath:profile});
-  const stylePath = join(profile,"styl-portretu.json");
+  await send("Browser.setDownloadBehavior", {behavior:"allow",downloadPath:downloads});
+  const stylePath = join(downloads,"styl-portretu.json");
   await evaluate('document.querySelector("#save").click()');
   await until(() => existsSync(stylePath),"JSON export");
   const saved = JSON.parse(readFileSync(stylePath, "utf8"));
@@ -282,9 +206,9 @@ try {
   const {nodeId} = await send("DOM.querySelector",{nodeId:root.nodeId,selector:"#file"});
   await send("DOM.setFileInputFiles",{nodeId,files:[stylePath]});
   await until(() => evaluate('document.querySelector("#note").textContent.startsWith("Wczytano")'),"JSON import");
-  const link = await evaluate('document.querySelector("#lab").href');
+  const link = await evaluate('document.querySelector("#tab-expressions").href');
   assert.deepEqual(JSON.parse(new URLSearchParams(new URL(link).hash.slice(1)).get("style")),saved);
-  const pngPath = join(profile,"Marek-B.png");
+  const pngPath = join(downloads,"Marek-B.png");
   await evaluate('document.querySelector("#gallery article:nth-child(2) button").click()');
   await until(() => existsSync(pngPath),"PNG export");
   const png = readFileSync(pngPath);
@@ -352,7 +276,7 @@ try {
   await setStudioMode("speech");
   console.log("Studio idle motion, per-actor A/B synchronization and pause passed.");
 
-  await evaluate('document.querySelector("#crowd").click()');
+  await switchCast();
   await gallery(20);
   await evaluate(`{
     const play = document.querySelector("#play");
@@ -399,30 +323,32 @@ try {
   await gallery(20);
   assert.notDeepEqual(await signatures(), originalCrowd, "a new seed changes the rendered traits");
 
-  const rerolledUrl = await url();
+  const rerolledUrl = new URL(await url());
+  const backParams = new URLSearchParams(rerolledUrl.hash.slice(1));
+  backParams.set("actor","6");
   const actorLink = await evaluate('document.querySelector("#gallery article:nth-child(7) footer a").href');
   const features = selector => evaluate(`Array.from(document.querySelector(${JSON.stringify(selector)}).querySelectorAll('[data-layer=skin] path,[data-layer=iris-left] circle,[data-layer=hair-front] path'), p => [p.getAttribute('d'), (${paint})(p)])`);
   const chosenFace = await features("#gallery article:nth-child(7) svg");
   await open(actorLink, "#face svg");
-  assert.equal(await evaluate('document.querySelector("#actors select").value'), "NPC 07");
+  assert.equal(await evaluate('document.querySelector("#actor").selectedOptions[0].text'), "NPC 07");
   assert.deepEqual(await features("#face svg"), chosenFace);
-  assert.equal(await evaluate('document.querySelector("#studio").href'),rerolledUrl);
-  await open("styles.html", "#gallery article svg");
+  assert.equal(await evaluate('document.querySelector("#tab-styles").hash'),"#"+backParams);
+  await open("index.html#tab=styles", "#gallery article svg");
   assert.equal(await evaluate('document.querySelector("#relief").value'), "paint", "Painted defaults to paint outside comparison");
-  await open("index.html", "#cast svg");
+  await open("index.html#tab=walkers", "#cast svg");
   await open(sharedUrl, "#gallery article svg");
   await gallery(20);
   await checkAnatomy(20);
   assert.deepEqual(await signatures(), originalCrowd, "the copied URL regenerates all 20 portraits");
-  await evaluate('document.querySelector("#crowd").click()');
+  await switchCast();
   await gallery(4);
   assert.equal(seedIn(await url()), null, "returning to the fixed cast removes the seed");
   console.log("Style Lab animation, 20-portrait gallery and shareable seed passed.");
 
   await open(link, "#face svg");
   assert.equal(await evaluate('document.querySelector("#face svg").style.filter'), 'saturate(' + saved.saturation + ') contrast(' + saved.contrast + ')');
-  assert.equal(await evaluate('document.querySelector("#studio").hash'),new URL(link).hash);
-  await open("expressions.html", "#face svg");
+  assert.equal(await evaluate('document.querySelector("#tab-styles").hash'),new URL(link).hash.replace("tab=expressions","tab=styles"));
+  await open("index.html#tab=expressions", "#face svg");
   const expressionIdle = () => idleTransforms("#face svg");
   await evaluate(`{
     const idle = document.querySelector("#idle");
@@ -524,7 +450,7 @@ try {
 
   await setSpeechControl("phrase", "Mam pomysł… może jutro?", "input");
   await clickSpeech("speech");
-  await evaluate('document.querySelector("#actors button:first-child").click()');
+  await evaluate('document.querySelector("#prev").click()');
   assert(await active("rest"), "switching actors stops speech");
   assert.equal(await seek(), 0);
   await until(() => evaluate('document.querySelector("#face [data-layer=mouth-interior]").hasAttribute("d")'),"selected face painted");
@@ -558,7 +484,7 @@ try {
   await clickSpeech("reset");
   assert.equal(await evaluate('document.querySelector("#loop").checked'),false);
   console.log("Speech transport, actor changes, and matching large and 64 px visemes passed.");
-  await open("styles.html#seed=%C5%81%C3%B3d%C5%BA+2006","#gallery svg");
+  await open("index.html#tab=styles&seed=%C5%81%C3%B3d%C5%BA+2006","#gallery svg");
   const wardrobe = await evaluate(`Array.from(document.querySelectorAll("#gallery svg"),svg=>({
     hat:svg.querySelector("[data-hat]")?.dataset.hat, cut:svg.querySelector("[data-cut]").dataset.cut,
     glasses:!!svg.querySelector('[data-layer="glasses"]'), beard:!!svg.querySelector('[data-layer="beard"]'),
@@ -666,10 +592,10 @@ try {
     })`),"central underlight preserves material ramp length");
   }
 
-  await evaluate('document.querySelector("#crowd").click()');
+  await switchCast();
   await gallery(4);
   await selectPreset("painted");
-  const lightingExports = mkdtempSync(join(profile, "lighting-"));
+  const lightingExports = mkdtempSync(join(downloads, "lighting-"));
   await send("Browser.setDownloadBehavior", {behavior:"allow", downloadPath:lightingExports});
   await setSpeechControl("lighting", "flat", "change");
   await evaluate('document.querySelector("#gallery article button").click()');
@@ -725,11 +651,11 @@ try {
   assert(report.litChanges > 100, "window lighting changes opaque portrait pixels in comparison B");
   console.log("Lighting scenes, direction, stable seeded geometry and transparent PNG comparison passed.");
 
-  await open("index.html", "#cast svg");
+  await open("index.html#tab=walkers", "#cast svg");
   assert.equal(await evaluate('document.querySelectorAll("#cast article svg").length'), 4);
-  await send("Page.navigate", {url:new URL("styles.html#compareLight=1", import.meta.url).href});
+  await send("Page.navigate", {url:new URL("index.html#tab=styles&compareLight=1", import.meta.url).href});
   await until(() => evaluate('document.querySelectorAll("#gallery article svg").length === 8'), "lighting shortcut");
-  await evaluate('document.querySelector("#crowd").click()');
+  await switchCast();
   await gallery(40);
   await setSpeechControl("mode", "idle", "change");
   await evaluate('document.querySelector("#play").click()');
@@ -747,8 +673,8 @@ try {
   assert.equal(await headAt("first"),paused,"paused offscreen pose stays still");
   console.log("Lighting shortcut and offscreen playback passed.");
 
-  await open("index.html", "#cast svg");
-  const reliefUrl = new URL("styles.html#compareRelief=1", import.meta.url).href;
+  await open("index.html#tab=walkers", "#cast svg");
+  const reliefUrl = new URL("index.html#tab=styles&compareRelief=1", import.meta.url).href;
   await send("Page.navigate", {url:reliefUrl});
   await until(() => evaluate('document.readyState === "complete" && document.querySelectorAll("#gallery article svg").length === 8 && document.querySelector("#relief")?.value === "cast"'), "relief comparison shortcut");
   await gallery(8);
@@ -849,9 +775,13 @@ try {
   await setSpeechControl("mode", "speech", "change");
   await evaluate('document.querySelector("#play").click()');
   await until(() => evaluate('document.querySelector("#play").getAttribute("aria-pressed") === "true"'), "relief speech playback");
-  await sleep(180);
+  // Under GPU load the first live frame can arrive after a fixed delay.
+  // Wait for the speech clock and the rig to advance before comparing exports.
+  await until(() => evaluate(`document.querySelector("#seek").valueAsNumber >= 160 &&
+    document.querySelector('#gallery article:not(.ref) [data-layer="shirt"]').hasAttribute("transform")`),
+    "animated speech pose before relief export");
   async function exportFace(moving) {
-    const directory = mkdtempSync(join(profile,"relief-frame-"));
+    const directory = mkdtempSync(join(downloads,"relief-frame-"));
     await send("Browser.setDownloadBehavior", {behavior:"allow", downloadPath:directory});
     const live = await evaluate(`(() => {
       const card = document.querySelector("#gallery article:not(.ref)");
@@ -875,8 +805,8 @@ try {
   await sleep(150);
   assert.equal((await relief())[1].href === pausedRelief, true, "speech pause holds the relief image");
   console.log("Painted relief comparison, generated PNG pixels, key updates and speech pause passed.");
-  await open("index.html", "#cast svg");
-  await send("Page.navigate", {url:new URL("styles.html#compareMaterials=1&seed=2s6ur5",import.meta.url).href});
+  await open("index.html#tab=walkers", "#cast svg");
+  await send("Page.navigate", {url:new URL("index.html#tab=styles&compareMaterials=1&seed=2s6ur5",import.meta.url).href});
   await until(() => evaluate('document.querySelectorAll("#gallery svg").length===40 && document.querySelector("#preset")?.value==="natural"'), "material comparison");
   await gallery(40);
   const materialsUrl = await evaluate("location.href");
@@ -915,7 +845,7 @@ try {
       [...node.attributes].every(attr => attr.name === "href" ||
         (!/NaN|Infinity|undefined/.test(attr.value) && [...attr.value.matchAll(/url\\(#([^)]+)\\)/g)].every(m=>ids.includes(m[1])))));
   })`),"material references resolve inside each portrait");
-  await open("index.html","#cast svg");
+  await open("index.html#tab=walkers","#cast svg");
   await open(materialsUrl,"#gallery article svg");
   await gallery(40);
   assert.equal(await framePixels(),originalHash,"material seed and style link restore pixels");
@@ -926,7 +856,7 @@ try {
       iris.querySelector("[data-layer=iris-fibers]") && !iris.hasAttribute("clip-path")) &&
       svg.querySelector('[data-layer="hair-strands-front"]')?.getAttribute("mask");
   })`),"irises follow gaze within a fixed aperture and hair is masked");
-  await evaluate('document.querySelector("#crowd").click()');
+  await switchCast();
   await gallery(8);
   await setSpeechControl("sizes","64px","change");
   await setSpeechControl("mode","speech","change");
@@ -939,7 +869,7 @@ try {
     [...svg.querySelectorAll("[data-layer=eye-anatomy],[data-layer=hair-strands-front],[data-layer=iris-fibers]")]
       .every(node=>node.getAttribute("opacity")==="0"))`),"flat light disables new materials");
   console.log("Natural materials, individual pixel changes, seeded replay and A/B parity passed.");
-  await open("conversation.html#seed=2s6ur5&actor=0","#friend svg");
+  await open("index.html#tab=conversation&seed=2s6ur5&actor=0","#friend svg");
   await setSpeechControl("seek", "920", "input");
   const pairPaths = () => evaluate(`["friend","stranger"].map(id=>{
     const node = document.getElementById(id);
@@ -1024,11 +954,5 @@ try {
   await setSpeechControl("light","lamp","change");
   assert.equal(await evaluate("document.querySelectorAll('#files a').length"),0,"invalidate stale downloads");
   console.log("Offline dialogue, contextual reactions, live SVG snapshot and replay passed.");
-  assert.deepEqual(errors, [], "browser runtime exceptions");
   console.log("Offline expression lab and 2.5D preview passed.");
-} finally {
-  ws?.close();
-  chrome.kill();
-  await sleep(300);
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-}
+});

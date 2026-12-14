@@ -1,10 +1,11 @@
-import { moods, reactions, emotionalPose } from "./portrait-performance.js";
+import { emotionalPose } from "./portrait-performance.js";
 import { samplePerformance } from "./human-performance.js";
 import { mouthOptions, cueAt, cueName } from "./speech-controls.js";
 import { phraseTimeline } from "./activity.js";
 import { makeRig } from "./portrait-rig.js";
 
-const get = id => document.getElementById(id);
+import {linkedStyle,withHat} from "./studio-controls.js";
+import {PRESETS} from "./portrait-styles.js";
 const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
 const groups = {
   Kontekst: [
@@ -30,7 +31,8 @@ const groups = {
   ],
 };
 
-export function startLab(cast, style, chosen) {
+export function startLab(studio) {
+  const {get,clock:cadence,root} = studio;
   const mood = get("mood");
   const reaction = get("reaction");
   const listener = get("listener");
@@ -43,7 +45,10 @@ export function startLab(cast, style, chosen) {
   const language = get("language"), loop = get("loop");
   mouthOptions(viseme);
   let mode = "rest", timeline, paused = false, activityTime = 0;
-  let lastTime = performance.now(), clock = 0, shownCue;
+  let clock = 0, shownCue, dirty = true;
+  for (const event of ["click", "input", "change"]) {
+    root.addEventListener(event, () => { dirty = true; }, true);
+  }
   function showTime() {
     seek.value = activityTime;
     progress.value = activityTime / (timeline.duration || 1);
@@ -67,7 +72,7 @@ export function startLab(cast, style, chosen) {
   }
   function setPaused(value) {
     paused = value;
-    lastTime = performance.now();
+    cadence.reset();
     pause.textContent = paused ? "Wznów" : "Pauza";
     pause.setAttribute("aria-pressed", paused);
   }
@@ -116,8 +121,6 @@ export function startLab(cast, style, chosen) {
   const idle = get("idle");
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   idle.checked = !reduced;
-  for (const name of Object.keys(moods)) mood.add(new Option(name));
-  for (const name of Object.keys(reactions)) reaction.add(new Option(name));
   const defaults = Object.fromEntries(Object.values(groups).flat().map(([key,,value]) => [key,value]));
   const sessions = new Map();
   const relations = new Map();
@@ -170,8 +173,8 @@ export function startLab(cast, style, chosen) {
     hold.setAttribute("aria-pressed", String(held));
   }
   function load(reset = false) {
-    const key = actor.name + "/" + day.value;
-    const pair = actor.name + "/" + listener.value;
+    const key = JSON.stringify([actor.id,day.value]);
+    const pair = JSON.stringify([actor.id,listener.value]);
     if (reset || !sessions.has(key)) sessions.set(key, {...defaults,...baseline[day.selectedIndex]});
     if (reset || !relations.has(pair)) {
       const friend = [actor.name, listener.value].sort().join("/");
@@ -187,42 +190,28 @@ export function startLab(cast, style, chosen) {
     freeze(false);
     sliders();
   }
-  function selectActor(name) {
-    actor = cast.find(person => person.name === name);
-    const seed=new URLSearchParams(location.hash.slice(1)).get("seed");
-    if(seed) {
-      const index=cast.indexOf(actor);
-      const links=document.querySelector(".studio-nav");
-      links.querySelector('[data-page="conversation"]').hash=new URLSearchParams({seed,actor:index});
-      links.querySelector('[data-page="sculpt"]').hash=new URLSearchParams({
-        seed,actor:index,view:"both",color:1,hair:1,extras:1,yaw:0,pitch:0,body:0
-      });
-    }
+  function selectActor(reload=true) {
+    const params = studio.route("expressions");
+    const style = linkedStyle(params, params.get("side") === "A" ? "ref" : "style") ?? PRESETS.painted;
+    const cast = studio.cast.people;
+    actor = withHat(cast[studio.index],params.get("hat"));
+    const name = actor.name;
     const previous = listener.value;
     listener.replaceChildren();
     for (const other of ["It",...cast.map(person => person.name)]) {
       if (other !== name) listener.add(new Option(other));
     }
-    if (previous && previous !== name) listener.value = previous;
+    if ([...listener.options].some(o => o.value === previous)) listener.value = previous;
     rigs = [get("face"),get("mini")].map(target => {
       const rig = makeRig(target, actor);
       rig.setStyle(style);
       return rig;
     });
-    load();
-  }
-  if (cast.length > 4) {
-    const select = document.createElement("select");
-    select.setAttribute("aria-label", "Postać z galerii");
-    for (const person of cast) select.add(new Option(person.name));
-    select.value = chosen;
-    select.onchange = () => selectActor(select.value);
-    get("actors").append(select);
-  } else {
-    buttons(get("actors"), cast.map(person => person.name), chosen, selectActor);
+    if (reload) load();
+    dirty = true;
   }
   buttons(get("tabs"),Object.keys(groups),tab, name => { tab = name; sliders(); });
-  selectActor(chosen);
+  selectActor();
   listener.onchange = day.onchange = () => load();
   mood.onchange = () => { settings.mood = mood.value; };
   hold.onclick = () => freeze(!held);
@@ -243,16 +232,19 @@ export function startLab(cast, style, chosen) {
   };
 
   function draw(time) {
+    studio.request(draw);
+    const delta = paused ? null : cadence.advance(time);
+    if (delta === null && !dirty) return;
+    dirty = false;
     const s = settings;
-    const delta = paused ? 0 : Math.max(0, time - lastTime);
-    lastTime = time;
-    clock += delta;
+    clock += delta ?? 0;
     const elapsed = clock - started;
     if (elapsed >= s.onset + s.holdMs + s.release) started = undefined;
     const age = held ? Infinity : started === undefined ? null : elapsed;
     const pose = emotionalPose(s,relation,reaction.value,age,actor.identity);
+    const phraseRate = .4 + s.speed/80;
     if (mode !== "rest") {
-      activityTime += delta * (.4 + s.speed/80);
+      activityTime += (delta ?? 0) * phraseRate;
       if (activityTime >= timeline.duration && !paused) {
         if (loop.checked) activityTime %= timeline.duration;
         else setMode("rest");
@@ -264,10 +256,18 @@ export function startLab(cast, style, chosen) {
     const sampled = samplePerformance(actor,{
       base:pose,mode:resting?"idle":mode,timeline,time:motionTime,activityTime,
       viseme:viseme.value,articulation:s.articulation,gestures:s.gestures,jawRange:s.jawRange,
-      expression:s.baseline/100,motion:s.idleGain/100,blinkSpeed:.55+s.blink/100
+      expression:s.baseline/100,motion:s.idleGain/100,blinkSpeed:.55+s.blink/100,
+      idleProfile:studio.idleProfile,stepMs:studio.stepMs,motionRate:resting ? 1 : phraseRate
     });
     for (const rig of rigs) rig(sampled,sampled.blink,!paused);
-    requestAnimationFrame(draw);
   }
-  requestAnimationFrame(draw);
+  studio.request(draw);
+  return {
+    update(change) {
+      const reload = change.cast || change.index;
+      if (reload || change.style) selectActor(reload);
+      if (change.line && !reload) setMode("rest");
+      dirty = true;
+    }
+  };
 }

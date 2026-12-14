@@ -4,10 +4,10 @@ const smooth=t=>t<=0?0:t>=1?1:t*t*(3-2*t);
 
 // A seeded shift, fixation and return. Every event fits entirely inside
 // its time slot, so a seek needs neither integration nor previous frames.
-export function attentionAt(identity,timeMs) {
+export function attentionAt(identity,timeMs,spacing=1) {
   const neutral={gaze:0,vertical:0,yaw:0,pitch:0};
   if(!Number.isFinite(timeMs) || timeMs<=0) return neutral;
-  const period=3650+identity.phase*480;
+  const period=(3650+identity.phase*480)*spacing;
   const slot=Math.floor(timeMs/period);
   const rand=randomSource("attention/"+identity.phase+"/"+slot);
   const t=timeMs-slot*period-550-1430*rand();

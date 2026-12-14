@@ -2,28 +2,12 @@ import { snapshotRelief } from "./portrait-relief.js";
 import { samplePerformance } from "./human-performance.js";
 import { LIGHTS, palette } from "./portrait-light.js";
 import { PRESETS, FIELDS, MATERIAL_FIELDS, LIGHT_FIELDS, validateStyle } from "./portrait-styles.js";
-import { variants, hats } from "./portrait-cast.js";
+import {linkedStyle,withHat} from "./studio-controls.js";
+import { hats } from "./portrait-cast.js";
 import { makeRig } from "./portrait-rig.js";
 import { moods, reactions } from "./portrait-performance.js";
 import { mouthOptions, cueAt, cueName } from "./speech-controls.js";
 import { phraseTimeline } from "./activity.js";
-
-const get = id => document.getElementById(id);
-const params = new URLSearchParams(location.hash.slice(1));
-export const linkedSeed = (params.get("seed") || "").trim().slice(0,64);
-export function withHat(person, choice) {
-  if (choice !== "none" && !Object.hasOwn(hats, choice)) return person;
-  const hat=choice==="none"?null:choice, hatColor=person.hatColor??person.top;
-  return {...person,hat,hatColor,appearance:{...person.appearance,hat,hatColor}};
-}
-export function linkedStyle(key = "style") {
-  if (!params.has(key)) return;
-  try {
-    return validateStyle(JSON.parse(params.get(key)));
-  } catch {
-    return undefined;
-  }
-}
 
 function download(blob, name) {
   const a = document.createElement("a");
@@ -47,27 +31,30 @@ async function png(svg, name) {
   canvas.toBlob(blob => download(blob, name + ".png"));
 }
 
-export function startStudio(cast) {
-  const gallery = get("gallery");
+export function startStudio(studio) {
+  const {get,options:params,clock:cadence} = studio;
+  const gallery = get("gallery"), focus = get("focusCast");
+  focus.checked = matchMedia("(max-width:880px)").matches;
+  focus.onchange = () => { highlight(); paint(); };
   const hat = get("hat");
   for (const [id,label] of Object.entries(hats)) hat.add(new Option(label,id));
   hat.value = params.get("hat") ?? "auto";
   if (!hat.value) hat.value = "auto";
   hat.onchange = rebuild;
   const poses = {...moods, ...reactions};
-  for (const name of Object.keys(poses)) get("pose").add(new Option(name));
-  get("pose").value = "Spokój";
   const viseme = get("viseme"), seek = get("seek");
   mouthOptions(viseme);
-  const phrase = "Mamo, mam pomysł… może jutro?";
-  const timelines = {idle:{duration:30000,cues:[]}, speech:phraseTimeline(phrase,false), typing:phraseTimeline(phrase,true)};
-  let seed = linkedSeed;
-  let people = seed ? variants(cast, seed) : cast;
+  function speech() {
+    const {text,language} = studio.line ?? {text:"Mamo, mam pomysł… może jutro?",language:"PL"};
+    return {idle:{duration:30000,cues:[]}, speech:phraseTimeline(text,false,language), typing:phraseTimeline(text,true,language)};
+  }
+  let timelines = speech();
+  let people = studio.cast.people;
   let rigs = [], playing = false;
-  const pinned = linkedStyle("ref");
+  const pinned = linkedStyle(params,"ref");
   let comparing = !!pinned;
   let reference = pinned ?? PRESETS.classic, referenceName = pinned ? "Przypięty styl" : "Klasyczny";
-  let style = linkedStyle() ?? PRESETS.painted;
+  let style = linkedStyle(params) ?? PRESETS.painted;
   const lighting = get("lighting");
   const relief = get("relief");
   relief.onchange = () => update({...style,relief:relief.value});
@@ -99,9 +86,6 @@ export function startStudio(cast) {
     update(materials(style,true));
     rebuild();
   };
-  const names = {flat:"Płaskie",studio:"Studio neutralne",window:"Światło z okna",autumn:"Jesień",
-    monitor:"Monitor CRT",lamp:"Lampka biurkowa",fluorescent:"Świetlówka",evening:"Zmierzch",cinematic:"Filmowe"};
-  for (const [key,label] of Object.entries(names)) lighting.add(new Option(label,key));
   const custom = new Option("Własne ustawienia","custom");
   custom.disabled = true;
   lighting.add(custom);
@@ -114,10 +98,10 @@ export function startStudio(cast) {
     }
   };
   function swatches() {
-    const {shade,mid,lit} = palette(people[0].skin,style.light);
+    const {shade,mid,lit} = palette(people[studio.index].skin,style.light);
     [...get("swatches").children].forEach((el,i) => el.style.backgroundColor = [shade,mid,lit][i]);
   }
-  let elapsed = 0, last = 0, frame;
+  let elapsed = 0;
   // Skip whole offscreen pairs during playback. A pause samples every rig at the shared time.
   const visible = new Set();
   const viewport = new IntersectionObserver(entries => {
@@ -142,11 +126,12 @@ export function startStudio(cast) {
     const motionTime = fixed || elapsed === 0 ? null : elapsed;
     let sampled, previous;
     for (const {rig,index} of rigs) {
-      if (active && !active.has(index)) continue;
+      if (focus.checked ? index !== studio.index : active && !active.has(index)) continue;
       if (previous !== index) {
         sampled = samplePerformance(people[index], {
           base:pose, mode:elapsed && !fixed ? mode : "idle", timeline,
           time:motionTime, viseme:viseme.value, articulation:88, loop:true,
+          idleProfile:studio.idleProfile, stepMs:studio.stepMs,
         });
         previous = index;
       }
@@ -155,16 +140,16 @@ export function startStudio(cast) {
   }
 
   function tick(now) {
-    if (now - last < 30) {
-      frame = requestAnimationFrame(tick);
+    const delta = cadence.advance(now, 30);
+    if (delta === null) {
+      studio.request(tick);
       return;
     }
-    elapsed += now - last;
+    elapsed += delta;
     const mode = get("mode").value;
     if (mode !== "idle") elapsed %= timelines[mode].duration;
-    last = now;
     paint(true);
-    frame = requestAnimationFrame(tick);
+    studio.request(tick);
   }
   function play(value) {
     playing = value;
@@ -172,45 +157,47 @@ export function startStudio(cast) {
     get("play").textContent = playing ? "Ⅱ Pauza" : "▶ Animuj";
     if (playing) {
       viseme.value = "AUTO";
-      last = performance.now();
-      frame = requestAnimationFrame(tick);
+      cadence.reset();
+      studio.request(tick);
     } else {
-      cancelAnimationFrame(frame);
+      studio.cancel();
       paint();
     }
   }
   get("play").onclick = () => play(!playing);
   viseme.onchange = () => { play(false); elapsed = 0; paint(); };
-  seek.oninput = () => { play(false); viseme.value = "AUTO"; elapsed = seek.valueAsNumber; paint(); };
+  seek.oninput = () => {
+    // Pausing immediately paints and writes the playhead back to the range.
+    elapsed = seek.valueAsNumber;
+    viseme.value = "AUTO";
+    play(false);
+  };
   get("pose").onchange = paint;
-  get("mode").onchange = () => { viseme.value = "AUTO"; elapsed = 0; paint(); syncLink(); };
+  get("mode").onchange = () => { cadence.reset(); viseme.value = "AUTO"; elapsed = 0; paint(); syncLink(); };
   get("sizes").onchange = () => {
     gallery.style.setProperty("--size", get("sizes").value);
     gallery.classList.toggle("large", get("sizes").value === "256px");
   };
-  let initialized = false;
   function syncLink() {
     const query = new URLSearchParams({style:JSON.stringify(style)});
-    if (seed) query.set("seed",seed);
     if (get("mode").value === "idle") query.set("idle","1");
     if (hat.value !== "auto") query.set("hat",hat.value);
     if (comparing) query.set("ref",JSON.stringify(reference));
-    const hash = "#" + query;
-    if (initialized) history.replaceState(null, "", hash);
-    get("sculpt").hash = seed ? new URLSearchParams({seed,actor:2}) : "";
-    get("conversation").hash = seed ? new URLSearchParams({seed}) : "";
-    get("lab").href = "expressions.html" + hash;
+    studio.save(query);
     for (const {link,index,side} of rigs) {
-      link.href = get("lab").href + "&actor=" + index + "&side=" + side;
+      link.href = "#" + studio.route("expressions",index,side);
+    }
+  }
+  function highlight() {
+    swatches();
+    gallery.classList.toggle("single",focus.checked);
+    for (const {card,index} of rigs) {
+      card.toggleAttribute("data-selected",index === studio.index);
+      card.hidden = focus.checked && index !== studio.index;
     }
   }
   function rebuild() {
-    get("seed").value = seed;
-    get("seedTools").hidden = !seed;
-    get("crowd").textContent = seed ? "Wróć do obsady" : "Losuj 20 NPC";
-    get("crowd").setAttribute("aria-pressed", !!seed);
     get("compare").setAttribute("aria-pressed", comparing);
-    swatches();
     viewport.disconnect();
     visible.clear();
     gallery.replaceChildren();
@@ -226,6 +213,8 @@ export function startStudio(cast) {
         footer.children[0].textContent = side;
         const link = footer.children[1];
         link.textContent = person.name;
+        link.dataset.actor = i;
+        link.dataset.side = side;
         link.title = "Otwórz w laboratorium mimiki";
         const name = person.name + "-" + side;
         footer.lastChild.title = "Eksportuj " + name + " (512 px)";
@@ -238,6 +227,7 @@ export function startStudio(cast) {
         rigs.push({rig,side,link,card,index:i});
       }
     }
+    highlight();
     syncLink();
     get("legend").textContent = comparing
       ? "A · " + referenceName + "   /   B · Edytowany styl. Oba portrety mają tę samą mimikę."
@@ -261,32 +251,6 @@ export function startStudio(cast) {
     if (!comparing) get("compare").click();
     else rebuild();
   };
-  function setSeed(value) {
-    seed = value;
-    people = seed ? variants(cast, seed) : cast;
-    rebuild();
-  }
-  const roll = () => setSeed(crypto.getRandomValues(new Uint32Array(1))[0].toString(36));
-  get("crowd").onclick = () => seed ? setSeed("") : roll();
-  get("again").onclick = roll;
-  get("seed").onchange = event => {
-    const value = event.target.value.trim();
-    if (value && value !== seed) setSeed(value);
-    else event.target.value = seed;
-  };
-  get("seed").onkeydown = event => {
-    if (event.key === "Enter") event.target.blur();
-  };
-  get("copy").onclick = async () => {
-    try {
-      syncLink();
-      await navigator.clipboard.writeText(location.href);
-      get("note").textContent = "Skopiowano link do porównania na tym komputerze.";
-    } catch {
-      get("note").textContent = "Skopiuj adres strony z paska przeglądarki.";
-    }
-  };
-
   const controls = [...FIELDS,...MATERIAL_FIELDS,...LIGHT_FIELDS];
   function update(next, message = "") {
     style = next;
@@ -361,8 +325,6 @@ export function startStudio(cast) {
   } else if (reliefComparison) style = compareRelief({...style,outlines:false});
   update(style);
   rebuild();
-  initialized = true;
-  if (reliefComparison || materialComparison) syncLink();
   if (params.get("compareOutlines") === "1") {
     reference = {...style,outlines:true};
     comparing = true;
@@ -372,4 +334,20 @@ export function startStudio(cast) {
   }
   if (params.get("compareLight") === "1") get("compareLight").click();
   if (get("mode").value === "idle" && !matchMedia("(prefers-reduced-motion: reduce)").matches) play(true);
+  return {
+    update(change) {
+      if (change.line) {
+        timelines = speech();
+        elapsed = 0;
+      }
+      if (change.cast) {
+        people = studio.cast.people;
+        rebuild();
+      } else {
+        if (change.index) highlight();
+        if (change.line || change.idle || change.fps || (change.index && focus.checked)) paint();
+      }
+    },
+    dispose() { viewport.disconnect(); }
+  };
 }

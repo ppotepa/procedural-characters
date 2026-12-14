@@ -1,41 +1,47 @@
-(() => {
-  const get = id => document.getElementById(id);
-  const {createPortrait, options} = ProceduralCharacters;
+import * as ProceduralCharacters from "./portrait-player.js";
+
+export function startConversation(studio) {
+  const {get,clock:cadence,options:params} = studio;
+  const {createPortrait} = ProceduralCharacters;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const params = new URLSearchParams(location.hash.slice(1));
   const renderer=get("renderer");
   renderer.value=params.get("renderer")==="webgl"?"webgl":"svg";
   const people = [get("friend"), get("stranger")];
   const relations = [{trust:92,close:90,mask:4}, {trust:16,close:12,mask:69}];
-  const phrases = {PL:get("phrase").value, EN:"Oh, it's you! Nice to see you."};
-  let players = [], actor, duration, scene, clock = 0, last = 0, playing = false, frame;
-  get("seed").value = params.get("seed")?.trim().slice(0,64) || "2s6ur5";
-  for (let i=0;i<20;i++) get("actor").add(new Option("NPC " + String(i+1).padStart(2,"0"),i));
-  get("actor").value = String(Math.max(0, Math.min(19,parseInt(params.get("actor"),10)||0)));
-  for (const name of options.moods) get("mood").add(new Option(name));
-  for (const name of options.reactions) get("reaction").add(new Option(name));
+  const phrases = {PL:get("phrase").defaultValue, EN:"Oh, it's you! Nice to see you."};
+  let players = [], actor, duration, scene, clock = 0, playing = false;
   get("reaction").value = "Śmiech";
 
   function paint() {
-    for (const player of players) player.render(clock,playing);
+    const {fps} = cadence;
+    const sample = ProceduralCharacters.frameTime(clock,fps);
+    const stepMs = fps ? 1000/fps : 0;
+    for (const player of players) player.render(sample,playing,{stepMs});
     get("seek").value = clock;
     get("time").value = (clock/1000).toFixed(2) + " / " + (duration/1000).toFixed(2) + " s";
   }
   function tick(time) {
-    if (time-last >= 1000/30) {
-      clock = (clock + time-last) % duration;
-      last = time;
+    const delta = cadence.advance(time, 1000/30);
+    if (delta !== null) {
+      clock = (clock + delta) % duration;
       paint();
     }
-    frame = requestAnimationFrame(tick);
+    studio.request(tick);
   }
   function play(value) {
-    cancelAnimationFrame(frame);
+    studio.cancel();
     playing = value;
     get("play").textContent = playing ? "Pauza" : "Odtwórz";
-    last = performance.now();
+    cadence.reset();
     paint();
-    if (playing) frame = requestAnimationFrame(tick);
+    if (playing) studio.request(tick);
+  }
+  function applyScene() {
+    scene = {...scene,idleProfile:studio.idleProfile};
+    players.forEach((player,i) => {
+      duration = player.setScene({...scene,...relations[i]}) + 1250;
+    });
+    get("seek").max = duration;
   }
   function configure(run) {
     const text = get("phrase").value.trim();
@@ -43,10 +49,7 @@
       mode:text ? get("mode").value : "idle", language:get("language").value,
       text, reactionAt:460, activityAt:850};
     get("line").textContent = text ? "„" + text + "”" : "";
-    players.forEach((player,i) => {
-      duration = player.setScene({...scene,...relations[i]}) + 1250;
-    });
-    get("seek").max = duration;
+    applyScene();
     clock = run ? 0 : 920;
     snippet();
     clearExport();
@@ -57,25 +60,67 @@
     get("snippet").textContent = '<div id="npc"></div>\n<script src="portrait-player.bundle.js"></script>\n<script>\n' +
       'const face = ProceduralCharacters.createPortrait(document.querySelector("#npc"), ' + literal(actor) + ');\n' +
       'const duration = face.setScene(' + literal({...scene,...relations[0]}) + ');\n' +
-      'const start = performance.now();\nfunction draw(now) {\n  face.render(Math.max(0, now-start) % (duration+1250), true);\n  requestAnimationFrame(draw);\n}\nrequestAnimationFrame(draw);\n</script>';
+      `const fps = ${cadence.fps};
+const stepMs = fps ? 1000/fps : 0;
+const start = performance.now();
+let last;
+function draw(now) {
+  const elapsed = Math.max(0, now-start) % (duration+1250);
+  const time = ProceduralCharacters.frameTime(elapsed, fps);
+  if (time !== last) {
+    face.render(time, true, {stepMs});
+    last = time;
+  }
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>`;
   }
   let revision = 0;
-  const files = get("files");
+  const files = get("files"), count = get("count");
+  const calculated = new Option();
+  let manual = count.value, baking = false;
+  function sheetOptions() {
+    return {duration,frames:Number(manual),size:Number(get("pixels").value),fps:cadence.fps};
+  }
+  function updateCount() {
+    const {fps} = cadence;
+    count.disabled = Boolean(fps);
+    get("bake").disabled = baking;
+    if (!fps) {
+      calculated.remove();
+      count.value = manual;
+      return;
+    }
+    let frames;
+    try {
+      frames = ProceduralCharacters.sheetPlan(sheetOptions()).frames.length;
+    } catch (error) {
+      frames = Math.ceil(duration*fps/1000);
+      files.textContent = error.message;
+      get("bake").disabled = true;
+    }
+    calculated.text = calculated.value = String(frames);
+    count.add(calculated);
+    calculated.selected = true;
+  }
   function clearExport() {
     revision++;
     for (const link of files.querySelectorAll("a")) URL.revokeObjectURL(link.href);
     files.replaceChildren();
+    updateCount();
   }
-  for (const id of ["side","count","pixels"]) get(id).onchange = clearExport;
+  for (const id of ["side","pixels"]) get(id).onchange = clearExport;
+  count.onchange = () => { manual = count.value; clearExport(); };
   get("bake").onclick = async () => {
     clearExport();
     const request = revision;
     const side = Number(get("side").value);
-    const frames = Number(get("count").value), size = Number(get("pixels").value);
-    get("bake").disabled = true;
+    const options = sheetOptions(), {size} = options;
+    baking = get("bake").disabled = true;
     files.textContent = "Rysuję klatki…";
     try {
-      const {png,meta} = await players[side].bake({duration,frames,size});
+      const {png,meta} = await players[side].bake(options);
       if (request !== revision) return;
       files.replaceChildren();
       const name = "npc-" + (actor.index+1) + "-" + (side ? "obcy" : "bliski") + "-" + actor.renderer + "-" + size;
@@ -89,28 +134,32 @@
     } catch (error) {
       if (request === revision) files.textContent = "Nie udało się zapisać arkusza. Spróbuj mniejszego rozmiaru.";
       console.error(error);
-    } finally { get("bake").disabled = false; }
+    } finally { baking = false; updateCount(); }
   };
   function mount(keepTime=false) {
-    const seed = get("seed").value.trim() || "2s6ur5";
-    get("seed").value = seed;
-    actor = {seed,index:Number(get("actor").value),light:get("light").value,renderer:renderer.value};
-    const person=keepTime?players[0].person:ProceduralCharacters.castFor(seed)[actor.index];
+    const {seed,people:cast} = studio.cast;
+    actor = {seed:seed || undefined,index:studio.index,light:get("light").value,renderer:renderer.value};
+    const person = cast[studio.index];
     for (const player of players) player.destroy();
-    players = people.map(target => createPortrait(target,{...actor,person}));
-    const query = new URLSearchParams({seed,actor:actor.index});
-    get("lab").hash=query;
-    get("pairLab").hash=new URLSearchParams({seed,actor:actor.index,view:"both",hair:1,extras:1,color:1,yaw:0,pitch:0});
-    if(renderer.value==="webgl") query.set("renderer","webgl");
-    history.replaceState(null,"","#"+query);
-    get("studio").hash = new URLSearchParams({seed, compareMaterials:1});
+    players = [];
+    try {
+      for (const target of people) players.push(createPortrait(target,{...actor,person}));
+    } catch (error) {
+      if (renderer.value !== "webgl") throw error;
+      // Either context can fail. The next mount destroys the first one too.
+      renderer.value = "svg";
+      renderer.querySelector('[value="webgl"]').disabled = true;
+      get("rendererNote").hidden = false;
+      get("rendererNote").textContent = "Widok 3D jest niedostępny. Włączono 2D. " + error.message;
+      return mount(keepTime);
+    }
+    studio.save(new URLSearchParams({renderer:renderer.value}));
     if(!keepTime) return configure(!reduced);
-    players.forEach((p,i)=>p.setScene({...scene,...relations[i]}));
+    applyScene();
     snippet();
     clearExport();
     play(playing);
   }
-  get("seed").onchange = get("actor").onchange = ()=>mount();
   renderer.onchange=()=>mount(true);
   get("light").onchange = () => {
     actor.light = get("light").value;
@@ -128,6 +177,21 @@
   get("seek").oninput = () => { clock = get("seek").valueAsNumber; play(false); };
   get("play").onclick = () => play(!playing);
   get("replay").onclick = () => { clock=0; play(true); };
-  document.addEventListener("visibilitychange",()=>{last=performance.now();});
   mount();
-})();
+  return {
+    update(change) {
+      if (change.cast || change.index) mount();
+      else if (change.line) configure(playing);
+      else if (change.fps || change.idle) {
+        if (change.idle) applyScene();
+        paint();
+        snippet();
+        clearExport();
+      }
+    },
+    dispose() {
+      clearExport();
+      for (const player of players) player.destroy();
+    }
+  };
+}

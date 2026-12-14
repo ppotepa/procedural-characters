@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Procedural Characters · Studio</title>
+<style>/* STUDIO_CSS */</style>
+</head>
+<body>
+<header class="studio-nav">
+  <h1 class="brand"><span class="mark" aria-hidden="true"></span>Procedural <em>Characters</em></h1>
+  <nav aria-label="Narzędzia studia" role="tablist">
+    <a role="tab" id="tab-portrait" data-tab="portrait" aria-controls="workspace" href="#tab=portrait">Portret</a>
+    <a role="tab" id="tab-styles" data-tab="styles" aria-controls="workspace" href="#tab=styles">Styl 2D</a>
+    <a role="tab" id="tab-expressions" data-tab="expressions" aria-controls="workspace" href="#tab=expressions">Mimika</a>
+    <a role="tab" id="tab-conversation" data-tab="conversation" aria-controls="workspace" href="#tab=conversation">Dialog</a>
+    <a role="tab" id="tab-walkers" data-tab="walkers" aria-controls="workspace" href="#tab=walkers">Sylwetki</a>
+  </nav>
+</header>
+<div id="session" class="row" role="group" aria-label="Wspólne ustawienia studia">
+  <div class="pager switch">
+    <button id="prev" aria-label="Poprzednia postać">‹</button>
+    <select aria-label="Postać" id="actor"></select>
+    <button id="next" aria-label="Następna postać">›</button>
+  </div>
+  <label>Obsada <select id="castMode"><option value="npc">20 NPC</option><option value="base">4 postacie</option></select></label>
+  <div id="seedTools" class="row">
+    <label>Seed <input type="text" id="seed" maxlength="64" spellcheck="false" aria-label="Seed obsady"></label>
+    <button id="again" title="Wylosuj nowy seed obsady">Losuj</button>
+  </div>
+  <label id="idleChoice" for="idlePreset">Ruch <select id="idlePreset" aria-describedby="idleHelp"></select></label>
+  <span id="idleHelp" hidden>Ustawienia szczegółowe znajdziesz w Portrecie pod przyciskiem Dostosuj.</span>
+  <label class="rate">Tempo <select id="fps" aria-label="Klatki na sekundę"></select></label>
+  <button id="copy" title="Skopiuj adres zakładki z obsadą, bez tekstu kwestii">Kopiuj link</button>
+</div>
+<div id="notice" role="status" aria-live="polite"></div>
+<main id="workspace" role="tabpanel" tabindex="0"></main>
+<noscript>Włącz JavaScript, aby uruchomić studio postaci.</noscript>
+<template id="view-portrait">
+<div class="editor portrait">
+<figure>
+<div class="bar">
+  <div id="targets" class="switch" role="group" aria-label="Widok portretu">
+  <button data-view="svg">2D</button><button data-view="both">Porównaj</button><button data-view="webgl">3D</button></div>
+  <button id="show">Galeria</button>
+  <div class="switch" id="rotations"><button id="front">Na wprost</button><button id="three">Trzy czwarte</button><button id="profile">Profil</button></div>
+  <button id="spin" aria-pressed="false">Obrót</button>
+</div>
+<div class="stage" id="stage"><div id="vector" role="img" aria-label="Portret wektorowy 2D"></div><canvas id="portrait" width="800" height="800" aria-label="Interaktywny portret 3D"></canvas><span id="badge"></span><canvas id="mini" width="64" height="64" title="Podgląd 64 px"></canvas></div>
+<div id="error" hidden></div>
+<div id="transport"><button id="motion">Animuj</button>
+<input type="range" id="time" min="0" max="20000" step="1" value="0" aria-label="Pozycja animacji" title="Przy stałym FPS strzałki przesuwają animację o jedną klatkę">
+<output id="timeOut" for="time">0,00 s</output></div>
+<div class="idle-bar">
+  <button id="idleEdit" aria-expanded="false" aria-controls="idlePanel">Dostosuj</button>
+  <div id="idleActions" class="idle-actions" hidden>
+    <button id="idleJumpBlink" title="Zatrzymaj na kolejnym mrugnięciu">Do mrugnięcia</button>
+    <button id="idleJumpTurn" title="Zatrzymaj na kolejnym obrocie głowy w 3D">Do obrotu</button>
+    <button id="idleCompare" aria-pressed="false" title="Porównaj oba profile na tej samej klatce">Porównaj z pełnym</button>
+  </div>
+</div>
+<footer><span id="idlePreviewNote" class="hint" role="status"></span><span id="viewHint" class="hint"></span><div class="exports"><button id="angles" title="PNG 2400 × 800">Trzy ujęcia PNG</button><button id="data" title="Dane postaci i bieżącej klatki bez tekstu dialogu">Klatka JSON</button><button class="primary" id="save">Zapisz PNG</button></div></footer>
+</figure>
+<aside aria-label="Ustawienia portretu">
+<div id="portraitPanels">
+<div class="panes" role="tablist" aria-label="Parametry">
+<button role="tab" id="faceTab" aria-controls="performance" aria-selected="true">Wyraz</button>
+<button role="tab" id="viewTab" aria-controls="camera" aria-selected="false">Ujęcie</button>
+<button role="tab" id="styleTab" aria-controls="appearance" aria-selected="false">Wygląd</button>
+<button role="tab" id="fxTab" aria-controls="effects" aria-selected="false">PostFX</button>
+</div>
+<div id="performance" role="tabpanel" aria-labelledby="faceTab">
+<section><h2>Ekspresja</h2>
+<div class="group"><label>Wyraz twarzy<select id="emotion" data-options="emotion"></select></label><label>Aktywność<select id="action" data-options="activity"></select></label></div>
+<div id="phraseRow" hidden><label>Kwestia<input type="text" id="phrase" maxlength="180" value="Mamo, mam pomysł… może jutro?"></label><label>Język<select id="language" data-options="language"></select></label></div>
+<div id="features"></div><div class="group"><button id="rest">Bez ruchu</button><button id="blink">Mrugnięcie</button></div>
+</section>
+<section id="look"><div class="line"><h2>Spojrzenie</h2><label><input id="autoLook" type="checkbox" checked> Automatyczne</label></div>
+<label title="Przy dużym obrocie postać naturalnie odwraca wzrok."><input id="contact" type="checkbox"> Kontakt wzrokowy</label></section>
+<details id="fine"><summary>Asymetria twarzy</summary>
+<div id="muscles"></div>
+<span class="hint">Strony widziane na ekranie. Suwaki korygują wybraną minę.</span>
+</details>
+</div>
+<div id="camera" role="tabpanel" aria-labelledby="viewTab" hidden>
+<section id="light"><div class="line"><h2>Światło</h2><button id="flip">Zmień stronę</button></div>
+<label><input id="shadows" type="checkbox" checked> Cienie rzucane</label></section>
+<section id="pose"><div class="line"><h2>Poza i kadr</h2><button id="reset">Reset ujęcia</button></div></section>
+</div>
+<div id="appearance" role="tabpanel" aria-labelledby="styleTab" hidden>
+<section id="materials"><h2>Materiał 3D</h2><div class="switch"><button id="color" aria-pressed="false">Kolor</button><button id="clay" aria-pressed="true">Glina</button></div></section>
+<section><h2>Detale postaci</h2><div class="group"><label><input id="hair" type="checkbox"> Włosy i zarost</label><label><input id="extras" type="checkbox"> Okulary i czapki</label></div><label>Zarost<select id="beard">
+<option value="auto">Z obsady</option><option value="none">Bez zarostu</option>
+<option value="stubble">Krótki zarost</option><option value="goatee">Bródka i wąsy</option><option value="beard">Pełna broda</option>
+</select></label></section>
+</div>
+<div id="effects" role="tabpanel" aria-labelledby="fxTab" hidden>
+<section>
+<div class="line"><h2>PostFX</h2><label><input id="fxOn" type="checkbox"> Podgląd FX</label></div>
+<label>Zestaw<select id="retroPreset" aria-label="Zestaw PostFX"></select></label>
+<div class="line"><span class="hint" id="retroSummary" aria-live="polite"></span><button id="retroRestore" type="button">Przywróć zestaw</button></div>
+<div class="group">
+<label>Rozmiar siatki<select id="fxSize"><option>32</option><option>48</option><option>64</option><option>96</option><option selected>128</option><option>192</option><option>256</option><option>512</option></select></label>
+<label>Kolor docelowy<select id="fxPalette" data-options="palette"></select></label>
+</div>
+<div class="group">
+<label>Wzór<select id="fxDither" data-options="dither" data-exclude="psx"></select></label>
+<div id="fxSliders"></div>
+</div>
+<p id="retroPsxHint" class="hint" hidden>PSX · macierz 4 × 4</p>
+<div id="swatches" hidden></div>
+</section>
+<details id="retroTone">
+<summary>Tonacja i przezroczystość <span id="retroToneDirty"></span></summary>
+<div class="retro-detail">
+<div class="group"><label>Poziomy RGB<select id="fxLevels"><option value="0">Bez redukcji</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option><option>16</option><option>32</option></select></label><span id="retroColorDirty" class="hint"></span><button type="button" data-retro-reset="color">Przywróć kolor</button></div>
+<div id="fxToneSliders"></div>
+<button type="button" data-retro-reset="tone">Przywróć tonację</button>
+</div>
+</details>
+<details id="retroReadability">
+<summary>Czytelność <span id="retroSmartDirty"></span></summary>
+<div class="retro-detail">
+<label><input id="fxSmartOn" type="checkbox"> Smart dithering</label>
+<div id="fxSmart"></div>
+<label><input id="fxDepth" type="checkbox" checked> Uwzględnij głębię 3D</label>
+<span class="hint" id="fxEdgeHint">Kontur wzmacnia rysy i osłabia raster na krawędziach. W 2D korzysta z jasności i przezroczystości.</span>
+<button type="button" data-retro-reset="smart">Przywróć czytelność</button>
+</div>
+</details>
+<details id="retroScreen">
+<summary>Ekran <span id="retroScreenDirty"></span></summary>
+<div class="retro-detail">
+<div id="retroScreenPresets" class="retro-screen-presets" role="group" aria-label="Ustawienia ekranu">
+<button type="button" data-screen-preset="off">Czysty</button><button type="button" data-screen-preset="short">Krótki</button><button type="button" data-screen-preset="retro">Retro</button><button type="button" data-screen-preset="terminal">Terminal</button>
+<button type="button" data-screen-preset="pc">PC ’94</button><button type="button" data-screen-preset="arcade">Arcade RGB</button>
+</div>
+<div class="retro-screen-sliders">
+<label class="retro-screen-control">Linie skanowania <input id="retroLines" type="range" min="0" max="100"><output id="retroLinesOut"></output></label>
+<label class="retro-screen-control">Maska RGB <input id="retroMask" type="range" min="0" max="100"><output id="retroMaskOut"></output></label>
+<label class="retro-screen-control">Poświata <input id="retroGlow" type="range" min="0" max="100"><output id="retroGlowOut"></output></label>
+<label class="retro-screen-control">Siła śladu <input id="retroScreenStrength" type="range" min="0" max="100" value="28"><output id="retroScreenStrengthOut"></output></label>
+<label class="retro-screen-control">Czas połowicznego zaniku <input id="retroHalfLife" type="range" min="1" max="250" value="55"><output id="retroHalfLifeOut"></output></label>
+</div>
+<div class="group">
+<label>Barwa<select id="retroTint"><option value="native">Oryginalna</option><option value="green">Zielona</option><option value="amber">Bursztynowa</option></select></label>
+<label><input id="retroProtect" type="checkbox" checked> Chroń drobne detale</label>
+</div>
+<p id="retroTraceInfo" class="hint" aria-live="polite"></p>
+<p class="hint">Linie skanowania i barwę ekranu widać od razu. Powidok pojawia się podczas ruchu. CRT działa w podglądzie.</p>
+<button type="button" data-retro-reset="screen">Przywróć ekran</button>
+</div>
+</details>
+<details id="retroGallery">
+<summary>Style lat 90.</summary>
+<div id="fxProfiles" role="group" aria-label="Style lat 90."></div>
+<span class="hint" id="fxHint" aria-live="polite"></span>
+<div class="group"><button type="button" id="fxPixel">Pixel · 8 FPS</button><button type="button" id="fxReset">Wyzeruj FX</button></div>
+</details>
+<details id="retroGridMore">
+<summary>Siatka i alfa <span id="retroGridDirty"></span></summary>
+<div class="retro-detail"><div id="fxGridSliders"></div><button type="button" data-retro-reset="grid">Przywróć siatkę i alfa</button></div>
+</details>
+<details id="retroDitherMore">
+<summary>Wzór i siła <span id="retroDitherDirty"></span></summary>
+<div class="retro-detail"><div id="fxDitherSliders"></div><button type="button" data-retro-reset="dither">Przywróć dithering</button></div>
+</details>
+<section>
+<h2>Arkusz animacji</h2>
+<div class="group"><label>Źródło<select id="fxSource"><option value="webgl">3D</option><option value="svg">2D</option></select></label>
+<label>Czas w sekundach<input type="number" id="fxDuration" min="0.1" max="40" step="0.1" value="2"></label></div>
+<label><input type="checkbox" id="fxPhrase"> Cała kwestia</label>
+<span class="hint" id="fxSummary"></span>
+<button class="primary" id="fxBake">Generuj spritesheet</button>
+<span class="hint">Od początku animacji, z bieżącym kadrem i efektami. Przy ustawieniu „Płynnie” zapisujemy 12 FPS.</span>
+</section>
+</div>
+</div>
+<div id="idlePanel" role="region" aria-labelledby="idleTitle" hidden>
+  <header class="line"><h2 id="idleTitle">Ruch spoczynkowy</h2><button id="idleClose">Wróć</button></header>
+  <section aria-label="Podstawowe ruchy">
+    <div id="idleBasic"></div>
+    <p class="hint">Wyłączony kanał zachowuje ostatnią siłę.</p>
+  </section>
+  <section>
+    <label class="idle-spacing">Spojrzenia i obroty
+      <select id="idleSpacing">
+        <option value="1">co ok. 4 s</option>
+        <option value="2">co ok. 8 s</option>
+        <option value="3">co ok. 12 s</option>
+      </select>
+    </label>
+    <label><input id="idleSnap" type="checkbox" aria-describedby="idleSnapHint"> Mrugnięcie na jedną klatkę</label>
+    <p id="idleSnapHint" class="hint">Wyrównanie działa przy 4–12 FPS.</p>
+  </section>
+  <details id="idleMore"><summary>Pozostałe ruchy <span id="idleExtraCount"></span></summary><div id="idleExtra"></div></details>
+  <div class="line idle-panel-footer">
+    <span>Aktywne ruchy <output id="idleCount"></output></span>
+    <button id="idleReset">Przywróć profil</button>
+  </div>
+</div>
+</aside>
+<dialog id="sheet" aria-labelledby="sheetTitle">
+<div class="line"><h2 id="sheetTitle">Arkusz animacji</h2><button id="sheetClose">Zamknij</button></div>
+<p id="sheetStatus" role="status"></p><progress id="sheetProgress"></progress>
+<div id="sheetResult" hidden>
+<div class="sheetImages"><canvas id="sheetLoop"></canvas><div id="sheetGrid"></div></div>
+<div class="line"><button id="sheetPlay">Pauza</button><a id="sheetPNG">Pobierz PNG</a><a id="sheetJSON">Pobierz JSON</a></div>
+</div></dialog>
+<dialog id="gallery" aria-labelledby="galleryTitle"><div class="line"><h2 id="galleryTitle">Wybierz portret w kolorze</h2><button id="close">Zamknij</button></div><div id="thumbnails"></div></dialog>
+</div>
+</template>
+
+<template id="view-styles">
+<div class="editor styles">
+<section>
+<div class="block">
+<div class="row"><select id="pose" aria-label="Wyraz twarzy" data-options="emotion" data-initial="Spokój"></select>
+<select id="mode" aria-label="Aktywność" data-options="activity" data-initial="speech"></select>
+<button id="play" aria-pressed="false">▶ Animuj</button>
+<select id="sizes" aria-label="Rozmiar portretu"><option value="100%">Dopasuj</option><option>32px</option><option>64px</option><option>128px</option><option>256px</option></select></div>
+<div class="row" id="playback">
+<select id="viseme" aria-label="Pozycja ust"></select>
+<input type="range" id="seek" aria-label="Pozycja we frazie" min="0" value="0">
+<output id="cueLabel"></output>
+</div>
+<div class="row" id="tools"><button id="compare" aria-pressed="false">Porównaj A/B</button><button id="pin">Ustaw bieżący jako A</button>
+<select id="hat" aria-label="Nakrycie głowy"><option value="auto">Nakrycia z obsady</option><option value="none">Bez nakryć</option></select>
+<label><input id="focusCast" type="checkbox"> Tylko wybrana postać</label></div>
+</div>
+<div id="gallery"></div>
+<p id="legend"></p>
+</section>
+<aside class="block">
+<div class="pair"><h2>Styl B</h2><select id="preset" aria-label="Preset"><option value="painted">Malowany</option><option value="natural">Naturalny</option><option value="editorial">Ilustracja</option><option value="classic">Klasyczny</option></select></div>
+<hr>
+<div id="panels"><button id="lightTab" aria-pressed="true" aria-controls="lightPanel">Światło</button>
+<button id="materialTab" aria-pressed="false" aria-controls="materialPanel">Materiały</button>
+<button id="faceTab" aria-pressed="false" aria-controls="facePanel">Rysy i kolor</button></div>
+<div class="pair" style="margin:10px 0"><label for="outlines">Rysuj kontury</label><input type="checkbox" id="outlines" checked></div>
+<div id="lightPanel">
+<div class="pair"><label for="relief">Twarz</label>
+<select id="relief"><option value="paint">Cieniowanie SVG</option><option value="surface">Relief</option><option value="cast">Relief z cieniem nosa</option></select></div>
+<button id="compareRelief">Porównaj z cieniowaniem SVG</button>
+<label for="lighting">Oświetlenie portretu</label>
+<select id="lighting" data-options="light"></select>
+<div id="swatches" title="Cień, półton i światło wybranej postaci"><span></span><span></span><span></span></div>
+<div id="lightFields"></div>
+<button id="compareLight">Porównaj z płaskim światłem</button>
+</div>
+<div id="materialPanel" hidden>
+<div id="materialFields"></div>
+<p id="materialHint"></p>
+<button id="natural">Zastosuj naturalne materiały</button>
+<button id="compareMaterials">Porównaj z wersją bez detali</button>
+</div>
+<div id="facePanel" hidden>
+<div class="pair"><label for="eyeShape">Kształt oczu</label><select id="eyeShape"><option value="classic">Zaokrąglone</option><option value="angular">Kanciaste</option></select></div>
+<div class="pair" style="margin:10px 0"><label for="ink">Kolor konturu</label><input id="ink" type="color"></div>
+<div id="fields"></div></div>
+<hr>
+<div class="row"><button id="save" class="primary">Zapisz JSON</button><button id="load">Wczytaj</button><button id="reset">Reset</button></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<p id="note" role="status"></p>
+</aside>
+</div>
+</template>
+
+<template id="view-expressions">
+<div class="editor expressions">
+<aside class="block">
+<div id="face"></div>
+<div class="row"><label><input id="idle" type="checkbox"> Ruch spoczynkowy</label><div id="mini" aria-label="Miniatura 64 px"></div></div>
+<div class="row shape"><label>Pozycja ust<select id="viseme"></select></label>
+<label>Język kwestii<select id="language" data-options="language"></select></label></div>
+</aside>
+<section class="block">
+<nav class="switch" id="activity" aria-label="Aktywność">
+<button id="rest" aria-pressed="true">Spoczynek</button>
+<button id="typing" aria-pressed="false">Pisze</button>
+<button id="speech" aria-pressed="false">Mówi</button>
+</nav>
+<label for="phrase">Kwestia</label>
+<input type="text" id="phrase" maxlength="180" value="Mamo, mam pomysł… może jutro?" required>
+<div class="sample" id="sample"></div>
+<div class="row time"><strong id="cueLabel"></strong><output id="clock"></output></div>
+<input type="range" min="0" max="1" value="0" id="seek" aria-label="Pozycja we frazie">
+<progress hidden id="progress" max="1" value="0" aria-label="Przebieg frazy"></progress>
+<div class="row transport">
+<button id="prevCue" aria-label="Poprzednia pozycja">◀</button>
+<button id="pause" aria-pressed="false">Pauza</button>
+<button id="nextCue" aria-label="Następna pozycja">▶</button>
+<label><input id="loop" type="checkbox"> Zapętl</label>
+</div>
+<div class="row">
+<label>Dzień<select id="day"><option>1 · Zwykły dzień</option><option>2 · Kłopoty</option><option>3 · Poprawa</option></select></label>
+<label>Rozmówca<select id="listener"></select></label>
+</div>
+<div class="row" style="margin-top:14px">
+<label>Nastrój<select id="mood" data-options="mood"></select></label>
+<label>Reakcja<select id="reaction" data-options="reaction"></select></label>
+</div>
+<h2>Przebieg reakcji</h2>
+<div class="row"><button class="primary" id="play">Odtwórz reakcję</button><button id="hold" aria-pressed="false">Zatrzymaj wyraz</button><button id="reset">Reset</button></div>
+<nav class="switch" id="tabs" aria-label="Regulacja"></nav>
+<div id="sliders"></div>
+<small>Parametry postaci i relacji pozostają w tej sesji. Ruch ust jest symulowany bez dźwięku.</small>
+</section>
+</div>
+</template>
+
+<template id="view-conversation">
+<div class="editor conversation">
+<section>
+<div class="pair">
+<figure><div id="friend" class="face"></div><figcaption><strong>Bliska osoba</strong><p>Swobodnie okazuje emocje.</p></figcaption></figure>
+<figure><div id="stranger" class="face"></div><figcaption><strong>Obcy rozmówca</strong><p>Kontroluje mimikę i odwraca wzrok.</p></figcaption></figure>
+</div>
+<div class="transport"><button id="play">Pauza</button><button id="replay" aria-label="Od początku" title="Od początku">↺</button><input id="seek" type="range" min="0" step="1" value="0" aria-label="Czas sceny"><output id="time"></output></div>
+<p id="line"></p>
+<div class="block"><h2>Arkusz animacji</h2><div class="controls">
+<label>Rozmówca<select id="side"><option value="0">Bliska osoba</option><option value="1">Obcy rozmówca</option></select></label>
+<label>Klatka<select id="pixels"><option>64</option><option selected>128</option><option>256</option></select></label>
+<label>Liczba klatek<select id="count"><option>16</option><option selected>64</option><option>144</option></select></label>
+</div>
+<div class="controls" style="margin-top:12px"><button id="bake">Przygotuj arkusz PNG</button><span id="files" role="status" class="controls"></span></div>
+</div></section>
+<aside class="block">
+<h2 class="wide">Scena dialogowa</h2>
+<label>Nastrój<select id="mood" data-options="mood"></select></label><label>Reakcja<select id="reaction" data-options="reaction"></select></label>
+<label>Widok<select id="renderer"><option value="svg">2D · SVG</option><option value="webgl">3D · WebGL</option></select></label>
+<label>Oświetlenie<select id="light" data-options="light" data-initial="window"></select></label>
+<p class="wide" role="status" id="rendererNote" hidden></p>
+<div class="inputs wide"><label>Aktywność<select id="mode" data-options="activity" data-initial="speech"></select></label><label>Język kwestii<select id="language" data-options="language"></select></label></div>
+<label class="wide">Kwestia<textarea id="phrase" maxlength="180">O, to ty! Miło cię widzieć.</textarea></label>
+<button id="apply" class="wide primary">Odtwórz kwestię</button>
+</aside>
+<details class="block"><summary>Osadź lewy portret w swojej grze</summary><p>Umieść plik portrait-player.bundle.js obok strony. Przekazuj czas sceny w milisekundach. Synchronizacja mowy opiera się na tekście, bez dźwięku.</p><pre id="snippet"></pre></details>
+</div>
+</template>
+
+<template id="view-walkers">
+<div class="editor walkers">
+<div class="row block"><nav class="switch" aria-label="Kierunek chodu" id="directions"></nav><p><label><input id="walking" type="checkbox"> Chód</label></p><span id="walkInfo"></span></div>
+<div id="walkFX" class="row block"><strong>PostFX</strong>
+<label>Rozmiar<select id="walkSize"><option value="0">Natywny</option><option>32</option><option>48</option><option>64</option><option>96</option><option>128</option></select></label>
+<label>Paleta<select id="walkPalette" data-options="palette"></select></label>
+<label>Dithering<select id="walkDither" data-options="dither" data-exclude="psx"></select></label>
+<label>Siła<input type="range" min="0" max="100" value="65" id="walkAmount"></label>
+</div>
+<div id="cast"></div>
+<div class="row" id="walkPages"><button id="prevPage">‹ Poprzednie</button><output id="pageInfo"></output><button id="nextPage">Następne ›</button></div>
+<p class="credit">pixel-rig by Rosdyana Kusuma - <a href="https://github.com/rosdyana/pixel-rig" target="_blank" rel="noopener">https://github.com/rosdyana/pixel-rig</a></p>
+</div>
+</template>
+
+<!-- LICENSES -->
+<script>/* STUDIO_JS */</script>
+</body>
+</html>

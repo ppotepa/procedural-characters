@@ -414,7 +414,16 @@ export function renderer(canvas) {
   const depth=program(`#version 300 es
 precision highp float;
 ${aperture}
-void main(){if(oralOpening()) discard;}`);
+in vec3 world;
+flat in int kind;
+out vec4 packedZ;
+void main(){
+  if(oralOpening()) discard;
+  // The shadow target ignores color. For the camera pass, record the
+  // winning fragment's linear Z in sixteenths of a model unit.
+  float z=floor(world.z*16.+32768.5);
+  packedZ=vec4(floor(z/256.),mod(z,256.),float(kind),255.)/255.;
+}`);
   const map=gl.createTexture(), buffer=gl.createFramebuffer();
   gl.bindTexture(gl.TEXTURE_2D,map);
   gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,1024,1024);
@@ -439,6 +448,25 @@ void main(){if(oralOpening()) discard;}`);
     return {vao,vb,ib,count:0};
   });
   const radians=Math.PI/180;
+  // Allocate on demand at sprite resolution. WebGL cannot read depth
+  // directly from the antialiased default framebuffer.
+  let guide;
+  function guideBuffer(size) {
+    guide??={buffer:gl.createFramebuffer(),color:gl.createRenderbuffer(),z:gl.createRenderbuffer()};
+    gl.bindFramebuffer(gl.FRAMEBUFFER,guide.buffer);
+    if(guide.size===size) return;
+    for(const [target,format,attachment] of [
+      [guide.color,gl.RGBA8,gl.COLOR_ATTACHMENT0],[guide.z,gl.DEPTH_COMPONENT24,gl.DEPTH_ATTACHMENT]
+    ]) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER,target);
+      gl.renderbufferStorage(gl.RENDERBUFFER,format,size,size);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER,attachment,gl.RENDERBUFFER,target);
+    }
+    gl.bindRenderbuffer(gl.RENDERBUFFER,null);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw Error("Brak bufora głębi FX");
+    guide.size=size;
+    guide.bytes=new Uint8Array(size*size*4);
+  }
   function upload(index,mesh) {
     const part=parts[index];
     if(index===1) part.grid=mesh.skinGrid;
@@ -455,19 +483,20 @@ void main(){if(oralOpening()) discard;}`);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.indices,gl.DYNAMIC_DRAW);
     part.count=mesh.indices.length;
   }
-  function draw(person,state) {
+  function draw(person,state,guideSize=0) {
     const {yaw,pitch,roll,body,azimuth,elevation,clay,fill,shadows,crop,nod,breath,hair}=state;
     const key=lightVector(azimuth,elevation);
     const pigments=palette(person,clay);
     const beardStyle=state.beard==="auto"?(hair?person.beard:null):state.beard;
     const camera=cameraParameters(crop,state.distance);
-    for(const pass of shadows?[depth,main]:[main]) {
-      const shadow=pass===depth;
+    for(const pass of guideSize?[depth]:shadows?[depth,main]:[main]) {
+      const shadow=pass===depth && !guideSize;
       const {p,loc}=pass;
       gl.useProgram(p);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,shadow?buffer:null);
+      if(guideSize) guideBuffer(guideSize);
+      else gl.bindFramebuffer(gl.FRAMEBUFFER,shadow?buffer:null);
       gl.bindTexture(gl.TEXTURE_2D,shadow?null:map);
-      gl.viewport(0,0,shadow?1024:canvas.width,shadow?1024:canvas.height);
+      gl.viewport(0,0,shadow?1024:guideSize||canvas.width,shadow?1024:guideSize||canvas.height);
       gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
       gl.uniform2fv(loc.hairSwing,state.hairSwing??[0,0]);
       gl.uniform3fv(loc.key,key);
@@ -503,5 +532,27 @@ void main(){if(oralOpening()) discard;}`);
       }
     }
   }
-  return {upload,draw};
+  function readGuide(person,state,size,samples=1) {
+    try {
+      const side=size*samples;
+      draw(person,state,side);
+      const {bytes}=guide;
+      gl.readPixels(0,0,side,side,gl.RGBA,gl.UNSIGNED_BYTE,bytes);
+      // Odd supersampling keeps the Z sample at the original pixel center.
+      const mid=samples>>1;
+      const depth=new Float32Array(size*size);
+      for(let y=0;y<size;y++) for(let x=0;x<size;x++) {
+        const i=(((size-1-y)*samples+mid)*side+x*samples+mid)*4;
+        depth[y*size+x]=bytes[i+3]?(bytes[i]*256+bytes[i+1]-32768)/16:NaN;
+      }
+      const kinds=new Uint8Array(side*side);
+      for(let y=0;y<side;y++) for(let x=0;x<side;x++)
+        kinds[y*side+x]=bytes[((side-1-y)*side+x)*4+2];
+      return {depth,kinds};
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.viewport(0,0,canvas.width,canvas.height);
+    }
+  }
+  return {upload,draw,readGuide};
 }

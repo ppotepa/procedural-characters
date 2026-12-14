@@ -1,21 +1,37 @@
-import { hairSwing, manualAngles } from "./sculpt-motion.js";
-import { actors } from "./portrait-people.js";
-import { variants } from "./portrait-cast.js";
+import { setupEffects,crop } from "./studio-fx.js";
+import { frameTime } from "./postfx.js";
+import { drawPortrait,portraitTile } from "./post-portrait.js";
+import { poseHairSwing, manualAngles } from "./sculpt-motion.js";
 import { samplePerformance, expressionAt, freezeFrame } from "./human-performance.js";
+import { normalizeIdle } from "./idle-profiles.js";
 import { phraseTimeline } from "./activity.js";
 import { moods,reactions } from "./portrait-performance.js";
 import { contactTarget } from "./sculpt-eyes.js";
 import { webglTarget } from "./sculpt-scene.js";
 import { svgTarget } from "./svg-target.js";
 
-const get=id=>document.getElementById(id);
-const query=new URLSearchParams(location.hash.slice(1));
 const clamp=(a,b,c)=>Math.max(b,Math.min(c,a));
 const round=Math.round;
-function start() {
+
+// The rig consumes scalar controls and a few small vectors (hair and gaze).
+// Equality is exact. Even a subpixel change can cross a palette threshold.
+function samePose(a,b) {
+  const keys=Object.keys(a);
+  if(keys.length!==Object.keys(b).length) return false;
+  for(const key of keys) {
+    const x=a[key],y=b[key];
+    if(x===y) continue;
+    if(!Array.isArray(x)||!Array.isArray(y)||x.length!==y.length) return false;
+    if(x.some((v,i)=>v!==y[i])) return false;
+  }
+  return true;
+}
+
+export function startPortrait(studio) {
+  const {get,options:query,showcase,root}=studio;
   const canvas=get("portrait"),mini=get("mini").getContext("2d");
   let meshTarget;
-  const draw=(frame,view)=>meshTarget(frame,view);
+  const draw=(frame,view,options)=>drawPortrait(meshTarget,canvas,frame,view,options);
   const drawVector=svgTarget(get("vector"));
   const sliders=[
     ["pose","yaw","Obrót głowy",-90,90,25,"°"],
@@ -37,8 +53,7 @@ function start() {
   ];
   // A direct visit opens the live portrait. Parameterized study links
   // open a reproducible still unless playback was requested explicitly.
-  const showcase=query.size===0;
-  const targets=[...document.querySelectorAll("[data-view]")];
+  const targets=[...root.querySelectorAll("[data-view]")];
   const initial=targets.find(b=>b.dataset.view===query.get("view"));
   let target=initial?.dataset.view??(showcase?"both":"webgl");
   const state={
@@ -54,7 +69,7 @@ function start() {
   let person,cast;
   const manual=manualAngles();
   let spinRange=65,transition;
-  let playing=false,spinning=false,blinkStart=-Infinity,clock=null,spinTime=0,last=0,request=0,timeline;
+  let playing=false,spinning=false,blinkStart=-Infinity,clock=null,spinTime=0,last=0,timeline;
   for (const [section,key,label,min,max,value,unit] of sliders) {
     const row=document.createElement("label");
     row.className="slider";
@@ -71,6 +86,7 @@ function start() {
       const x=state.yaw,y=state.pitch;
       set(key,get(key).valueAsNumber);
       manual.add(performance.now(),state.yaw-x,state.pitch-y);
+      if(["crop","distance","azimuth","elevation","fill"].includes(key)) effects.invalidate();
       schedule();
     };
   }
@@ -83,28 +99,16 @@ function start() {
     state[key]=input.valueAsNumber/(key==="crop"||key==="fill"?100:1);
 
   }
-  for(const name of Object.keys({...moods,...reactions})) get("emotion").add(new Option(name));
-  for(let i=0;i<20;i++) get("actor").add(new Option("NPC "+String(i+1).padStart(2,"0"),i));
-  get("actor").value=String(clamp(parseInt(query.get("actor")??"2",10)||0,0,19));
-  get("seed").value=query.get("seed")?.trim().slice(0,64)||"2s6ur5";
   function choose() {
-    const seed=get("seed").value.trim()||"2s6ur5";
-    get("seed").value=seed;
-    const actor=Number(get("actor").value);
-    if(cast?.seed!==seed) cast={seed,people:variants(actors,seed)};
-    person=cast.people[actor];
+    cast=studio.cast;
+    person=cast.people[studio.index];
     manual.clear();
-
-    get("expressionLink").hash=new URLSearchParams({seed,actor});
-    get("original").hash=new URLSearchParams({seed,compareRelief:1});
-    get("dialogue").hash=new URLSearchParams({seed,actor,renderer:target==="webgl"?"webgl":"svg"});
-
     transition=null;
     clock=playing?0:null; blinkStart=-Infinity; schedule();
   }
-  let lastHash="",needsLink=true;
+  let needsLink=true,dirty=true;
   function link() {
-    const params=new URLSearchParams({seed:cast.seed,actor:get("actor").value});
+    const params=new URLSearchParams();
     if(target!=="webgl") params.set("view",target);
     if(!state.clay) params.set("color",1);
     else if(target!=="webgl") params.set("color",0);
@@ -112,6 +116,7 @@ function start() {
     else if(get("contact").checked) params.set("contact",1);
     if(!state.shadows) params.set("shadows",0);
     if(state.beard!=="auto") params.set("beard",state.beard);
+    effects.writeLink(params);
     if(playing && get("action").value==="idle") params.set("live",1);
     for(const key of ["hair","extras"]) if(state[key]) params.set(key,1);
     for(const [,key,,,,value] of sliders) {
@@ -119,22 +124,13 @@ function start() {
       if(current!==value) params.set(key,current);
     }
     if(get("emotion").selectedIndex>0) params.set("emotion",get("emotion").value);
-    const hash="#"+params;
-    if(hash!==lastHash) {
-      history.replaceState(null,"",hash);
-      lastHash=hash;
-    }
+    studio.save(params);
   }
   if(Object.hasOwn(moods,query.get("emotion"))||Object.hasOwn(reactions,query.get("emotion")))
     get("emotion").value=query.get("emotion");
-  get("actor").onchange=get("seed").onchange=choose;
-  for(const [id,delta] of [["prev",-1],["next",1]]) get(id).onclick=()=>{
-    const actor=get("actor");
-    actor.selectedIndex=(actor.selectedIndex+delta+actor.length)%actor.length;
-    choose();
-  };
-  const tabs=[...document.querySelectorAll(".panes [role=tab]")];
+  const tabs=[...root.querySelectorAll(".panes [role=tab]")];
   function selectPanel(selected) {
+    if(selected===get("fxTab"))effects.refreshThumbnails();
     for(const tab of tabs) {
       const active=tab===selected;
       tab.setAttribute("aria-selected",active);
@@ -186,8 +182,10 @@ function start() {
     get("spin").setAttribute("aria-pressed",value);
     schedule();
   }
+  function updateFX() { effects.mode(target,get("action").value==="idle"?0:timeline?.duration??0); }
   function switchTarget(next) {
     target=next;
+    updateFX();
     const flat=next==="svg";
     if(flat && spinning) spin(false);
     for(const button of targets) button.setAttribute("aria-pressed",button.dataset.view===next);
@@ -195,7 +193,6 @@ function start() {
     for(const id of ["materials","rotations","spin","angles","pose"])
       get(id).hidden=flat;
     get("contact").parentElement.hidden=flat;
-    get("dialogue").hash=new URLSearchParams({seed:get("seed").value,actor:get("actor").value,renderer:next==="webgl"?"webgl":"svg"});
     get("viewHint").textContent=flat?"SVG · widok z przodu":next==="both"?
       "Wspólna klatka i światło. Obrót dotyczy 3D.":"Przeciągnij portret, żeby obrócić głowę.";
     schedule();
@@ -204,9 +201,10 @@ function start() {
   get("spin").onclick=()=>spin(!spinning);
   get("flip").onclick=()=>{set("azimuth",-state.azimuth);schedule();};
   for(const [key,yaw] of [["front",0],["three",38],["profile",86]]) {
-    get(key).onclick=()=>{spin(false);set("yaw",yaw);set("pitch",0);set("roll",0);schedule();};
+    get(key).onclick=()=>{effects.invalidate();spin(false);set("yaw",yaw);set("pitch",0);set("roll",0);schedule();};
   }
   get("reset").onclick=()=>{
+    effects.invalidate();
     spin(false);
     for(const [section,key,,,,value] of sliders) {
       if(section==="pose" || section==="light") set(key,value);
@@ -235,9 +233,23 @@ function start() {
     a.download=name.replace(" ","-")+"-"+suffix+(state.clay&&suffix!=="2D-"?"glina":"kolor")+".png";
     a.click();
   }
-  let frame;
+  let frame,frameMotion;
   get("save").onclick=async()=>{
     if(!frame) return;
+    if(effects.enabled.checked) {
+      const current=target,label=frame.person.name;
+      const {size}=effects.settings();
+      // Capture the same input frame on both sides even when the SVG
+      // decoder is still working on a previous preview.
+      const {flat,mesh}=await effects.captureTiles(current,canvas,drawVector,meshTarget);
+      const output=document.createElement("canvas");
+      output.width=current==="both"?size*2:size;
+      output.height=size;
+      const ctx=output.getContext("2d");
+      if(flat)ctx.drawImage(flat,0,0);
+      if(mesh)ctx.drawImage(mesh,flat?size:0,0);
+      return download(output,"fx-"+size+"px-",label);
+    }
     if(target==="webgl") return download(canvas);
     // Copy the WebGL framebuffer and serialize the SVG before yielding.
     const pair=target==="both", sheet=document.createElement("canvas");
@@ -256,7 +268,7 @@ function start() {
     const a=document.createElement("a");
     const {yaw,pitch,roll,body,distance,crop,azimuth,elevation,fill,shadows,extras,hair,beard,clay}=state;
     const view={yaw,pitch,roll,body,distance,crop,azimuth,elevation,fill,shadows,extras,hair,beard,clay};
-    const file=new Blob([JSON.stringify({...frame,view},null,2)],{type:"application/json"});
+    const file=new Blob([JSON.stringify({...frame,...frameMotion,view,postFX:effects.settings(),retro:effects.metadata()},null,2)],{type:"application/json"});
     a.href=URL.createObjectURL(file);
     a.download=frame.person.name.replace(" ","-")+"-frame.json";
     a.click();
@@ -265,13 +277,15 @@ function start() {
   get("angles").onclick=()=>{
     if(!frame) return;
     const strip=document.createElement("canvas");
-    strip.width=canvas.width*3; strip.height=canvas.height;
+    const {size,fx}=effects.settings();
+    const side=effects.enabled.checked?size:canvas.width;
+    strip.width=side*3; strip.height=side;
     const ctx=strip.getContext("2d");
     for(const [i,yaw] of [0,38,86].entries()) {
-      draw(frame,{...state,yaw,pitch:0,roll:0});
-      ctx.drawImage(canvas,canvas.width*i,0);
+      draw(frame,{...state,yaw,pitch:0,roll:0},{size,fx});
+      ctx.drawImage(effects.enabled.checked?portraitTile(meshTarget,canvas,size,fx):canvas,side*i,0);
     }
-    draw(frame,state);
+    draw(frame,state,{size,fx});
     download(strip,"3x-");
   };
   let emotion=get("emotion").value;
@@ -290,12 +304,35 @@ function start() {
   }
   get("motion").onclick=()=>play(!playing);
   function seek(time) {
+    effects.invalidate();
     spin(false);
     play(false);
     blinkStart=-Infinity;
     clock=time;
   }
-  get("time").oninput=()=>seek(get("time").valueAsNumber);
+  get("time").oninput=()=>{
+    const time=get("time").valueAsNumber;
+    const fps=studio.clock.fps;
+    // The slider stores whole milliseconds. Recover a fractional frame it
+    // displayed rounded down, while keeping other seeks at their input time.
+    const sample=frameTime(time+.5,fps);
+    seek(fps && round(sample)===time?sample:time);
+  };
+  get("time").onkeydown=event=>{
+    const fps=studio.clock.fps;
+    if(!fps || event.altKey || event.ctrlKey || event.metaKey) return;
+    const direction={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[event.key];
+    if(!direction) return;
+    event.preventDefault();
+    // A native 1 ms nudge would immediately snap back to the same frame.
+    // Update the range synchronously so rapid key repeats each take one step.
+    const range=event.currentTarget;
+    const index=round(range.valueAsNumber*fps/1000);
+    const next=clamp(index+direction,0,Math.floor(Number(range.max)*fps/1000));
+    const time=next*1000/fps;
+    range.value=round(time);
+    seek(time);
+  };
   get("rest").onclick=()=>{
     get("action").value="idle";
     get("contact").disabled=!get("autoLook").checked;
@@ -304,64 +341,94 @@ function start() {
     set("open",state.open);
     get("time").max=20000;
     transition=null;
+    updateFX();
     seek(null);
   };
   get("blink").onclick=()=>{blinkStart=performance.now(); schedule();};
-  function activity() {
+  function activity(run=true) {
     const mode=get("action").value;
     get("contact").disabled=!get("autoLook").checked || mode==="typing";
     get("phraseRow").hidden=mode==="idle";
     get("open").disabled=mode==="speech";
     set("open",state.open);
-    timeline=phraseTimeline(get("phrase").value,mode==="typing");
+    timeline=phraseTimeline(get("phrase").value,mode==="typing",get("language").value);
     get("time").max=mode==="idle"?20000:timeline.duration;
     transition=null;
     clock=0;
-    play(true);
+    updateFX();
+    play(run);
   }
-  get("action").onchange=get("phrase").onchange=activity;
+  get("action").onchange=get("phrase").onchange=get("language").onchange=()=>activity();
 
   function schedule(updateLink=true) {
-    if(updateLink) needsLink=true;
-    if(!request) request=requestAnimationFrame(paint);
+    if(updateLink) {needsLink=true;dirty=true;}
+    studio.request(paint);
   }
 
+  function sceneOptions(view,stepMs) {
+    return {emotion,mode:get("action").value,timeline,loop:true,open:view.open,
+      adjustments:view,aim:get("autoLook").checked?null:[view.lookX,view.lookY],
+      contact:get("autoLook").checked&&get("contact").checked,
+      idleProfile:normalizeIdle(studio.idleProfile),stepMs};
+  }
+  function studioFrame(model,options,time,view,live) {
+    const pose=samplePerformance(model,{...options,time});
+    if(options.contact && options.mode!=="typing") pose.target=contactTarget(view,pose);
+    const turn=live?.spinning?ago=>spinRange*Math.sin((spinTime-ago)/2000):undefined;
+    const swing=view.hair && (time!==null||live?.moving)?poseHairSwing(
+      ago=>!ago||time===null?pose:samplePerformance(model,{...options,time:Math.max(0,time-ago)}),
+      {weight:options.idleProfile.weights.hair,turn,impulse:live?.impulse},
+    ):[0,0];
+    if(live?.elapsed>=0 && live.elapsed<225)pose.blink=Math.sin(Math.PI*live.elapsed/225)**2;
+    return freezeFrame(model,time,{...pose,hairSwing:swing});
+  }
+  let previousTick;
+  const effects=setupEffects(studio,schedule,stepMs=>{
+    const model=person,view={...state},options=sceneOptions(view,stepMs);
+    delete view.hairSwing;
+    return {id:model.id,index:model.actorIndex+1,view,idleProfile:options.idleProfile,
+      sample:time=>studioFrame(model,options,time,view)};
+  },query);
+  if(effects.enabled.checked || query.has("fx"))selectPanel(get("fxTab"));
   function paint(now) {
-    request=0;
-    if(dialog.open) return;
-    const delta=last?Math.min(180,now-last):0;
-    if((playing||spinning)&&last&&delta<32 && now-blinkStart>230) {schedule(false);return;}
+    if(dialog.open||get("sheet").open) {last=0;return;}
+    const fps=+effects.fps.value;
+    const delta=last?Math.max(0,now-last):0;
+    effects.advanceScreen(playing||spinning ? delta : 0);
+    const elapsed=now-blinkStart;
+    const settling=manual.active(now) && state.hair;
+    if(!fps && (playing||spinning)&&last&&delta<32 && elapsed>230) {schedule(false);return;}
     last=now;
-    if(playing) clock+=delta;
+    if(playing)clock+=fps?delta:Math.min(180,delta);
+    if(spinning)spinTime+=fps?delta:Math.min(180,delta);
+    const tick=frameTime(playing?clock:spinning?spinTime:now,fps);
+    if(fps && previousTick===tick && !dirty && !settling && elapsed>240) {
+      if(playing||spinning)schedule(false);
+      return;
+    }
+    const previous=!dirty && playing && !spinning && !settling && frame?.person===person ? frame.pose : null;
+    previousTick=tick;dirty=false;
     if(spinning) {
-      spinTime+=delta;
-      const yaw=spinRange*Math.sin(spinTime/2000);
+      const yaw=spinRange*Math.sin(frameTime(spinTime,fps)/2000);
       set("yaw",round(yaw));
       state.yaw=yaw;
     }
-    const mode=get("action").value;
-    const options={emotion,transition,mode,timeline,loop:true,
-      time:clock,open:state.open,
-      adjustments:state,aim:get("autoLook").checked?null:[state.lookX,state.lookY]};
-    const pose=samplePerformance(person,options);
-    if(get("autoLook").checked && get("contact").checked && mode!=="typing")
-      pose.target=contactTarget(state,pose);
-    const wallTime=performance.now();
-    const settling=manual.active(wallTime) && state.hair;
-    state.hairSwing=state.hair && (settling||spinning||clock!==null)?hairSwing(ago=>{
-      const turn=spinning?spinRange*Math.sin((spinTime-ago)/2000):0;
-      const previous=!ago||clock===null?pose:samplePerformance(person,{...options,time:Math.max(0,clock-ago)});
-      return [turn+previous.followYaw,previous.followPitch+(previous.nod??0)*.32];
-    },manual.impulse(wallTime)):[0,0];
-    const range=get("time"), shown=round(clock??0);
+    const stepMs=fps?1000/fps:0;
+    const options={...sceneOptions(state,stepMs),transition};
+    const mode=options.mode;
+    const time=frameTime(clock,fps);
+    frame=studioFrame(person,options,time,state,{spinning,moving:spinning||settling,elapsed,impulse:manual.impulse(now)});
+    frameMotion={idleProfile:options.idleProfile,stepMs};
+    state.hairSwing=frame.pose.hairSwing;
+    const range=get("time"), shown=round(time??0);
     const interval=mode==="idle"?20000:timeline.duration;
     if(shown>Number(range.max) || clock===null) range.max=interval*Math.max(1,Math.ceil(shown/interval));
     range.value=shown;
     get("timeOut").value=(shown/1000).toFixed(2).replace(".",",")+" s";
-    const elapsed=now-blinkStart;
-    if(elapsed>=0 && elapsed<225) pose.blink=Math.sin(Math.PI*elapsed/225)**2;
-    frame=freezeFrame(person,clock,{...pose,hairSwing:state.hairSwing});
     if(!spinning && needsLink) {link();needsLink=false;}
+    // Keep the playhead and JSON frame current through a hold. User input,
+    // including FX edits and seeks, always requests a fresh render.
+    if(previous && samePose(previous,frame.pose)) {schedule(false);return;}
     if(target!=="svg" && !meshTarget) {
       try { meshTarget=webglTarget(canvas); }
       catch(error) {
@@ -371,15 +438,14 @@ function start() {
         switchTarget("svg");
       }
     }
-    if(target!=="webgl") {
-      const svg=drawVector(frame,{...state,playing});
-      svg.setAttribute("viewBox","-148 42 696 696");
-    }
+    const optionsFX=effects.enabled.checked?effects.settings():null;
+    if(target!=="webgl")drawPortrait(drawVector,null,frame,{...state,playing},optionsFX,crop);
     if(target!=="svg") {
-      draw(frame,state);
+      draw(frame,state,optionsFX);
       mini.clearRect(0,0,64,64);
       mini.drawImage(canvas,0,0,64,64);
     }
+    effects.render(target,canvas,drawVector,meshTarget,person).catch(e=>{get("error").hidden=false;get("error").textContent=e.message;});
     get("badge").textContent=person.name+(target==="svg"?"":"  /  "+round(state.yaw)+"°");
     if(playing||spinning||settling||elapsed<240) schedule(false);
   }
@@ -417,11 +483,10 @@ function start() {
       tile.setAttribute("aria-pressed",model===person);
       tile.onclick=()=>{
         dialog.close();
-        get("actor").value=index;
+        studio.select(index);
         state.hair=get("hair").checked=true;
         state.extras=get("extras").checked=true;
         material(false);
-        choose();
       };
       if(!tile.isConnected) grid.append(tile);
       if(i<cast.people.length) nextThumb=requestAnimationFrame(next);
@@ -433,9 +498,35 @@ function start() {
   get("fine").open=sliders.some(([section,key])=>section==="muscles"&&state[key]);
   choose();material(state.clay);switchTarget(target);
   if((showcase || query.get("live")==="1") && !matchMedia("(prefers-reduced-motion: reduce)").matches) play(true);
-}
-try {start();} catch (error) {
-  get("error").hidden=false;
-  get("error").textContent=error.message;
-  console.error(error);
+  link();
+  return {
+    seek,
+    pause() {
+      if(spinning) spin(false);
+      play(false);
+    },
+    sampleIdle(time,stepMs) {
+      // Gesture navigation needs only the primary pose, not the hair history.
+      return samplePerformance(person,{...sceneOptions(state,stepMs),transition,time});
+    },
+    update(change) {
+      if(change.idle || change.cast || change.index || change.fps || change.line) effects.invalidate();
+      if(change.cast || change.index) choose();
+      if(change.line && get("action").value!=="idle") activity(playing);
+      if(change.fps) updateFX();
+      if(!change.idle || change.cast || change.index || change.line || change.fps) last=0;
+      schedule();
+    },
+    suspend() {
+      effects.invalidate();
+      if(dialog.open) dialog.close();
+      if(get("sheet").open) get("sheet").close();
+      last=0;
+    },
+    dispose() {
+      effects.dispose();
+      meshTarget?.dispose();
+      renderPreview?.dispose();
+    }
+  };
 }

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { build } from "esbuild";
 
 const faces = "./vendor/facesjs/src/index.ts";
@@ -49,7 +49,21 @@ await Promise.all([
   compile(faces, "studio/facesjs.generated.js", {format:"esm",plugins:[catalog]}),
   compile(pixels, "studio/pixel-rig.generated.js", {format:"esm"}),
 ]);
-await Promise.all(["portrait-player","npc-appearance","sculpt"].map(name =>
-  compile("studio/"+name+".js", "studio/"+name+".bundle.js",
-    name==="portrait-player" ? {globalName:"ProceduralCharacters"} : {})
-));
+// One portable offline document. The public player stays a separate embed
+// for games, and is imported from source once inside the studio bundle.
+const inline = async name => {
+  const {outputFiles} = await compile("studio/"+name, "studio/inline."+name.split(".").pop(),
+    {write:false, minify:true});
+  return outputFiles[0].text;
+};
+const [script,css] = await Promise.all([
+  inline("studio.js"), inline("studio.css"),
+  compile("studio/portrait-player.js","studio/portrait-player.bundle.js",{globalName:"ProceduralCharacters"}),
+]);
+const notices = ["facesjs","pixel-rig"].map(name =>
+  readFileSync("studio/"+name+".LICENSE","utf8").replaceAll("--","- -")).join("\n");
+const page = readFileSync("studio/studio.template","utf8")
+  .replace("<!-- LICENSES -->", () => "<!--\n"+notices+"\n-->")
+  .replace("/* STUDIO_CSS */", () => css)
+  .replace("/* STUDIO_JS */", () => script);
+writeFileSync("studio/index.html",page);

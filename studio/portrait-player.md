@@ -1,6 +1,6 @@
 # Embedded portrait player
 
-Open [conversation.html](conversation.html#seed=2s6ur5&actor=0) from disk. The two portraits share one seeded identity, light, text and scene clock. Their relationship settings differ. Change the cast seed and zero-based actor slot to try another person. The page uses synthetic settings, independent of game saves, the model server and hidden character state.
+Open [the Dialog tab](index.html#tab=conversation&seed=2s6ur5&actor=0) from disk. The two portraits share one seeded identity, light, text and scene clock. Their relationship settings differ. Change the cast seed and zero-based actor slot to try another person. The page uses synthetic settings, independent of game saves, the model server and hidden character state.
 
 ## One frame in two targets
 
@@ -19,7 +19,7 @@ webgl.renderFrame(frame);
 
 To render continuously, sample at the requested time in milliseconds and call both renderFrame functions with playing=true. A direct renderFrame displays the supplied data without changing the configured scene. For baked animation, call setScene with the same settings on each player before bake. WebGL needs a WebGL 2 context. The two pages in this experiment use one-shot scenes in the player and explicit looping in the pose lab. Setting loop=true repeats only the active timeline. Muting speech keeps the rest of the pose.
 
-Klatka JSON in sculpt.html exports a trusted local snapshot. Parse it with JSON.parse, pass its person and optional view to createPortrait, then pass the parsed object to renderFrame. Retain the same object while drawing it. Treat imported data as read-only. View contains camera, materials and layer choices. Both targets accept azimuth and elevation in degrees, fill as a fraction and shadows as a boolean. SVG uses a frontal height field with a shallow forward component for grazing rays and fades the key behind the face. Its shadow switch controls the local nasal shadow. WebGL tests the whole mesh. Crops, highlights, contrast and style controls remain target specific. The SVG stays frontal during camera rotation. The low-level svgTarget(host) and webglTarget(canvas) also accept the same frame plus view as arguments to the function they return. Call dispose on the WebGL drawing function when retiring its canvas.
+Klatka JSON on the Portret tab exports a trusted local snapshot. Parse it with JSON.parse, pass its person and optional view to createPortrait, then pass the parsed object to renderFrame. Retain the same object while drawing it. Treat imported data as read-only. View contains camera, materials and layer choices. Both targets accept azimuth and elevation in degrees, fill as a fraction and shadows as a boolean. SVG uses a frontal height field with a shallow forward component for grazing rays and fades the key behind the face. Its shadow switch controls the local nasal shadow. WebGL tests the whole mesh. Crops, highlights, contrast and style controls remain target specific. The SVG stays frontal during camera rotation. The low-level svgTarget(host) and webglTarget(canvas) also accept the same frame plus view as arguments to the function they return. Call dispose on the WebGL drawing function when retiring its canvas.
 
 ## Use in a local browser game
 
@@ -48,21 +48,52 @@ Include `portrait-player.bundle.js` once. The bundle contains both portrait rend
 ```
 
 - `createPortrait(target, options)` creates a live face. Select renderer `svg` (default) or `webgl`. The latter creates a square canvas in the host. Pass a resolved person to bypass seed and index. Omit the seed for the four authored actors (0–3). A nonempty string gives the gallery of 20 actors (0–19). A style is a preset key or the complete object exported by the Studio. Available keys are listed in `ProceduralCharacters.options`. Mood and reaction keys use Polish labels in both text languages.
-- `setScene(settings)` replaces the scene and returns its action duration in milliseconds, excluding idle time. Time starts at zero. A scene can have a sustained mood, one transient reaction and a text activity. Mode is `idle`, `speech` or `typing`. Speech follows spelling and punctuation. It has no audio input or speech synthesis. Set `idle: false` for a motionless baseline. Energy, stress, intensity, trust, close and mask range from 0 to 100. The host chooses how to map narrative state to these controls.
-- `render(timeMs, playing)` samples an absolute time in the scene. The second argument enables the live relief canvas. Omit it for a frozen SVG frame. Seeking does not consume random values. The last speech cue returns to the resting expression. For continuous idle motion keep advancing time beyond the action.
+- `setScene(settings)` replaces the scene and returns its action duration in milliseconds, excluding idle time. Time starts at zero. A scene can have a sustained mood, one transient reaction and a text activity. Mode is `idle`, `speech` or `typing`. Speech follows spelling and punctuation. It has no audio input or speech synthesis. Choose idle motion with `idleProfile`. Setting `idle: false` overrides the profile and suppresses idle motion. Energy, stress, intensity, trust, close and mask range from 0 to 100. The host chooses how to map narrative state to these controls.
+- `render(timeMs, playing, {stepMs})` samples an absolute time in the scene. The second argument enables the live relief canvas. Omit it for a frozen SVG frame. For a fixed rate, pass the sampled time and a step of `1000 / fps`. The default step of zero samples continuous motion. `sampleFrame(person, scene, timeMs, {stepMs})` accepts the same step. Seeking does not consume random values. The last speech cue returns to the resting expression. For continuous idle motion keep advancing time beyond the action.
 - `setLight(key)` changes illumination. `snapshot()` returns a self-contained SVG string with embedded relief or a PNG data URL for WebGL. `destroy()` detaches the portrait. The host owns animation cancellation.
-- `await person.bake({duration, size:128, frames:64})` returns a PNG Blob as `png` and a JSON-compatible `meta` object. The renderer uses an isolated rig, so the preview can keep playing. The host should wait for one export to finish before starting another. Use a positive duration, 1–144 frames, 16–512 pixels per square frame and at most 4096 pixels per sheet side.
+- `await person.bake({duration, size:128, frames:64})` returns a PNG Blob as `png` and a JSON-compatible `meta` object. The renderer uses an isolated rig, so the preview can keep playing. The host should wait for one export to finish before starting another. Use a positive duration, 1–1200 frames, 16–512 pixels per square frame and at most 4096 pixels per sheet side.
+
+## Idle motion
+
+The default `full` profile retains the original idle motion. Other profiles are `noBreath`, `retro`, `turns`, `eyes` and `still`. Pass a profile key to `createScene` or `setScene`, or supply partial overrides with `{preset:"retro", weights:{breath:.15}, spacing:2, snap:true}`. Weights range from 0 to 1. Spacing of 1, 2 or 3 controls the frequency of idle gestures. At fixed rates from 4 to 12 FPS, `snap` places short accents on a sampled frame. `ProceduralCharacters.idleProfiles` and `ProceduralCharacters.idleChannels` list the keys and Polish labels. `normalizeIdle` returns the complete, immutable profile.
+
+## PostFX
+
+Use the same settings for each actor. A positive integer `fps` from 1 to 60 overrides the requested frame count. Time sampling uses the absolute clock, so delayed renders skip ahead without shifting later cues.
+
+```js
+const {size, fx} = ProceduralCharacters.fxProfiles.vga;
+const {png,meta} = await person.bake({duration:2000, fps:8, size, fx});
+```
+
+`fxProfiles` contains `vga`, `amiga`, `psx`, `neon`, `lcd` and `ink`. Each has a Polish name and hint, a pixel size and an FX object. Copy settings with `{...fx, edges:50}` to override a value. The sheet stores the effective FX and idle profile. To preview the same timing at 8 FPS, call `render(ProceduralCharacters.frameTime(timeMs, 8), true, {stepMs:125})`.
+
+| FX option | Values and effect |
+| --- | --- |
+| `palette` | `none`, `vga`, `amiga`, `neon`, `ink`, `retro`, `dusk`, `handheld` or `mono`. A named palette takes precedence over `levels`. |
+| `levels` | Levels per channel. Zero preserves full color without dithering. Dithering alone selects six levels. |
+| `dither` | `none`, `bayer2` (2 × 2), `bayer` (4 × 4), `blue` (fixed 32 × 32 blue noise), `floyd`, `atkinson` or `psx`. The last mode always uses RGB555 and its own 4 × 4 matrix, overriding the palette and levels. |
+| `amount` | 0–100. Zero keeps quantization and disables the pattern or error diffusion. |
+| `contrast`, `saturation` | −100 to 100 each. |
+| `edges`, `depth` | Edge strength 0–100 and an optional boolean. A nonzero strength sharpens fine detail and reduces dithering along edges. With `depth:true`, WebGL baking also uses camera Z. |
+| `stability` | 0–100. Reuse colors from a rendered resting pose in visually stable areas. Cloth tolerates more change than skin. Eyes, frames and mouth bypass the hold. |
+| `features` | 0–100. Use supersampled visible surface coverage to emphasize glasses, eyelids, pupils, brows, nostrils, lips and hair boundaries before palette reduction. |
+| `alpha` | Zero preserves coverage. 1–255 thresholds coverage to transparent or opaque. |
+
+The studio and `person.bake` supply the geometry and rest pose for both Smart dithering options. Each defaults to zero when omitted. Set both to zero to skip the semantic pass. The original pose and timeline stay unchanged. A reference image is cached per drawing target and rebuilt when the actor, view or FX settings change.
+
+`ProceduralCharacters.processPixels(imageData, fx, depth)` mutates a single tile. Each tile has its own pattern origin and error buffers. The optional third argument holds one linear model Z per pixel, top row first, with larger values toward the viewer and NaN for background. After a draw, `webglTarget(canvas)`'s drawing function provides `readDepth(size)` for a square tile. SVG and calls without depth use luminance and alpha edges. A stand-alone RGBA tile lacks the rig data for Smart dithering.
 
 ## Reading an exported sheet
 
-Use `meta.duration` in milliseconds and `meta.frames.length` for playback. Frame i starts at `i / frameCount * duration`. Each entry contains `{x,y,time}` measured from the top left. The square side is `meta.size`. The transparent PNG is packed in rows with `meta.columns` and `meta.rows`. A partial last row remains transparent. For a finite scene, stop on the last frame. Repeating the sheet restarts both the activity and the idle cycle.
+Use `meta.duration` in milliseconds and `meta.frames.length` for playback. Read each entry as `{x,y,time,duration}`. Coordinates start at the top left. Times are milliseconds. `meta.interval` gives the sampling step, including when the sheet is requested by frame count. The final frame can be shorter than this interval. `meta.idleProfile` records the effective profile used for the whole export. The square side is `meta.size`. The transparent PNG is packed in rows with `meta.columns` and `meta.rows`. A partial last row remains transparent. For a finite scene, stop on the last frame. Repeating the sheet restarts both the activity and the idle cycle.
 
 ```js
 const i = Math.min(meta.frames.length - 1,
-  Math.floor(Math.max(0, elapsedMs) / meta.duration * meta.frames.length));
+  Math.floor(Math.max(0, elapsedMs) * meta.fps / 1000));
 const {x, y} = meta.frames[i];
 ctx.clearRect(0, 0, 128, 128);
 ctx.drawImage(image, x, y, meta.size, meta.size, 0, 0, 128, 128);
 ```
 
-The example page offers 16, 64 or 144 frames and 64, 128 or 256 pixels. Choose the active relationship before exporting. Press the play-text button after editing a phrase. Rebuilding the preview or changing export settings invalidates older links. The standalone player bundles faces.js, see [facesjs.LICENSE](facesjs.LICENSE). The experiment and its game content remain local to the worktree.
+The example page offers 16, 64 or 144 frames and 64, 128 or 256 pixels. Choose the active relationship before exporting. Press the play-text button after editing a phrase. Rebuilding the preview or changing export settings invalidates older links. The standalone player bundles faces.js, see [facesjs.LICENSE](facesjs.LICENSE). Choosing a fixed FPS calculates the frame count from the scene duration.

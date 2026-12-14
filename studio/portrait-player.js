@@ -1,3 +1,9 @@
+import {bakeSheet,sheetPlan,raster,svgRaster} from "./postfx.js";
+import {drawPortrait,portraitTile} from "./post-portrait.js";
+import {normalizeIdle} from "./idle-profiles.js";
+export {frameTime,processPixels,palettes,sheetPlan} from "./postfx.js";
+export {fxProfiles} from "./post-profiles.js";
+export {normalizeIdle, profiles as idleProfiles, channels as idleChannels} from "./idle-profiles.js";
 import { actors } from "./portrait-people.js";
 import { variants } from "./portrait-cast.js";
 import { svgTarget } from "./svg-target.js";
@@ -67,8 +73,8 @@ export function createPortrait(target, {seed, index = 0, person, style = "natura
     lastFrame=frame;
     lastPlaying=playing;
   }
-  function render(timeMs,playing=false) {
-    const frame=sampleFrame(person,scene,timeMs);
+  function render(timeMs,playing=false,{stepMs=0}={}) {
+    const frame=sampleFrame(person,scene,timeMs,{stepMs});
     renderFrame(frame,playing);
     return frame;
   }
@@ -78,39 +84,28 @@ export function createPortrait(target, {seed, index = 0, person, style = "natura
 
   // Build away from the live rig so seeking and scene edits never mix
   // different poses into the same export. Use a connected SVG for getBBox.
-  async function bake({duration, size = 128, frames = 48} = {}) {
-    if (!Number.isFinite(duration) || duration <= 0 || !Number.isInteger(size) || size < 16 || size > 512 ||
-        !Number.isInteger(frames) || frames < 1 || frames > 144) throw new RangeError("Invalid sheet dimensions or duration");
-    const columns = Math.ceil(Math.sqrt(frames));
-    const rows = Math.ceil(frames / columns);
-    if (columns * size > 4096) throw new RangeError("Sheet exceeds 4096 px");
+  async function bake(options={}) {
+    const meta=sheetPlan(options);
+    const {size,fx,interval}=meta;
     const stage = document.createElement("div");
     stage.style.cssText = "position:fixed;left:-600px;top:0;width:512px;height:512px;pointer-events:none";
     stage.setAttribute("aria-hidden","true");
-    const canvas = document.createElement("canvas");
-    canvas.width = size * columns;
-    canvas.height = size * rows;
-    const context = canvas.getContext("2d");
-    const sample = scene, style=currentStyle;
-    const meta = {duration, size, columns, rows, frames:[]};
+    const sample=scene,style=currentStyle;
+    meta.idleProfile=sample.idle?sample.idleProfile:normalizeIdle("still");
     document.body.append(stage);
     let offline;
     try {
-      offline=mount(stage,size);
-      const image = new Image();
-      for (let i=0; i<frames; i++) {
-        const time = i / frames * duration;
-        const x = i % columns * size, y = Math.floor(i / columns) * size;
-        draw(offline,sampleFrame(person,sample,time),style);
-        if(!is3D) {
-          image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(offline.draw.snapshot(size));
-          await image.decode();
+      offline=mount(stage,Object.keys(fx).length?800:size);
+      const {png}=await bakeSheet(meta,time=>{
+        const frame=sampleFrame(person,sample,time,{stepMs:interval});
+        if(Object.keys(fx).length) {
+          const view=is3D?{...lightAngles(style.light),...camera}:{...camera,style};
+          drawPortrait(offline.draw,offline.canvas,frame,view,meta);
+          return portraitTile(offline.draw,offline.canvas,size,fx);
         }
-        context.drawImage(is3D?offline.canvas:image,x,y,size,size);
-        meta.frames.push({x,y,time});
-      }
-      const png = await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
-      if (!png) throw new Error("PNG encoding failed");
+        draw(offline,frame,style);
+        return is3D?raster(offline.canvas,size):svgRaster(offline.draw.snapshot(size),size);
+      },options.progress,options.signal);
       return {png,meta};
     } finally { offline?.draw.dispose?.(); stage.remove(); }
   }

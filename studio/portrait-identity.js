@@ -1,3 +1,5 @@
+import { normalizeIdle } from "./idle-profiles.js";
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
 function hashKey(key) {
@@ -70,21 +72,28 @@ function makeSchedule(identity, kind) {
     const target = kind === "blink" ? 1 : (random() < .5 ? -1 : 1) * between(random, 8, 24);
     const vertical = kind === "blink" ? 0 : between(random, -12, 12);
     cursor += interval;
-    entries.push({ start: cursor, duration, target, vertical });
+    const accent = kind === "blink" ? cursor + blinkAccent(duration) : undefined;
+    entries.push({ start: cursor, duration, target, vertical, accent });
   }
   const cycle = cursor + between(random, 2800, 5100);
   return {cycle, entries};
 }
 
-function sampleSchedule(identity, time, kind) {
+function scheduleFor(identity, kind) {
   if (!schedules.has(identity)) {
     schedules.set(identity, {blink:makeSchedule(identity,"blink"),focus:makeSchedule(identity,"focus")});
   }
-  const {cycle, entries} = schedules.get(identity)[kind];
+  return schedules.get(identity)[kind];
+}
+
+function sampleSchedule(identity, time, kind, spacing=1) {
+  const schedule = scheduleFor(identity, kind);
+  const cycle = schedule.cycle * spacing;
   const local = (time + identity.phase * cycle) % cycle;
-  for (const entry of entries) {
-    if (local < entry.start) break;
-    if (local <= entry.start + entry.duration) return {...entry,local:local-entry.start};
+  for (const entry of schedule.entries) {
+    const start = entry.start * spacing;
+    if (local < start) break;
+    if (local <= start + entry.duration) return {...entry,local:local-start};
   }
 }
 
@@ -93,8 +102,33 @@ function pulse(local, duration, attack, release) {
   return ease(local / attack) * (1 - ease((local - (duration - release)) / release));
 }
 
+// The first strong closure is always on the attack. Solve it once per event.
+function blinkAccent(duration) {
+  let low = 0, high = 44;
+  for (let i = 0; i < 36; i++) {
+    const mid = (low + high) / 2;
+    if (pulse(mid, duration, 44, 80) < .8) low = mid;
+    else high = mid;
+  }
+  return high;
+}
+
+function snappedBlink(identity, time, blinkSpeed, stepMs) {
+  const {cycle, entries} = scheduleFor(identity, "blink");
+  const phase = identity.phase * cycle;
+  const start = Math.max(0, time - stepMs / 2) * blinkSpeed + phase;
+  const end = (time + stepMs / 2) * blinkSpeed + phase;
+  const local = start % cycle;
+  const limit = local + end - start;
+  // Half-open windows assign an exact tie to the later frame. Tolerate the
+  // roundoff from computing adjacent boundaries at fractional frame steps.
+  const margin = 4 * Number.EPSILON * end;
+  return Number(entries.some(({accent}) =>
+    (accent >= local - margin && accent < limit - margin) || accent + cycle < limit - margin));
+}
+
 /** Deterministic idle offsets in the portrait rig's pose units. */
-export function idleAt(identity, elapsedMs, blinkSpeed = 1) {
+export function idleAt(identity, elapsedMs, blinkSpeed = 1, spacing = 1) {
   if (!identity || typeof identity !== "object" || !Number.isFinite(elapsedMs)) {
     throw new TypeError("idleAt needs an identity and a finite elapsed time");
   }
@@ -103,7 +137,7 @@ export function idleAt(identity, elapsedMs, blinkSpeed = 1) {
   const breath = 2.45 * Math.sin(breathPhase) + 0.45 * Math.sin(breathPhase * 2.07 + 0.4);
   const blinkSchedule = sampleSchedule(identity, time * blinkSpeed, "blink");
   const blink = blinkSchedule ? pulse(blinkSchedule.local, blinkSchedule.duration, 44, 80) : 0;
-  const focusSchedule = sampleSchedule(identity, time, "focus");
+  const focusSchedule = sampleSchedule(identity, time, "focus", spacing);
   const focus = focusSchedule
     ? pulse(focusSchedule.local, focusSchedule.duration, 160, 260)
     : 0;
@@ -124,7 +158,7 @@ export function idleAt(identity, elapsedMs, blinkSpeed = 1) {
 // Compose the resting expression on a fresh sample. Speech keeps sole control
 // of the aperture and jaw, so even an asymmetric smile seals on M, B and P.
 export function perform(pose, identity, time = null, {
-  expression = 1, motion = 1, blinkSpeed = 1, mode = "idle",
+  expression = 1, motion = 1, blinkSpeed = 1, mode = "idle", idleProfile, stepMs = 0, motionRate = 1,
 } = {}) {
   const offset = (key, value) => {
     pose[key] = clamp((pose[key] ?? 0) + value, -100, 100);
@@ -136,13 +170,27 @@ export function perform(pose, identity, time = null, {
   offset("cornerR",-identity.corner * expression);
   pose.blink = 0;
   if (time === null || !motion) return pose;
-  const idle = idleAt(identity,time,blinkSpeed);
+  const {weights, spacing, snap} = normalizeIdle(idleProfile);
+  const idle = idleAt(identity,time,blinkSpeed,spacing);
   const attention = mode === "typing" ? .16 : mode === "speech" ? .55 : 1;
   for (const key of ["gaze","vertical","tilt","brow"]) {
-    offset(key,idle[key] * motion * attention);
+    const weight = weights[key === "gaze" || key === "vertical" ? "eyes" : key];
+    if (weight) offset(key,idle[key] * motion * attention * weight);
   }
-  pose.breath = idle.breath * motion;
-  offset("nod",(idle.nod * attention + idle.breath * .42) * motion);
-  pose.blink = idle.blink;
+  if (weights.breath) {
+    const breath = idle.breath * motion * weights.breath;
+    pose.breath = pose.breath === undefined ? breath : pose.breath + breath;
+  }
+  if (weights.nod || weights.echo) {
+    offset("nod",(idle.nod * attention * weights.nod + idle.breath * .42 * weights.echo) * motion);
+  }
+  if (weights.blink) {
+    const stepped = snap && stepMs >= 1000 / 12 && stepMs <= 1000 / 4 &&
+      blinkSpeed > 0 && Number.isFinite(blinkSpeed);
+    // FPS controls whether to snap. During retimed speech the motion clock
+    // covers a different number of milliseconds per displayed frame.
+    const blink = stepped ? snappedBlink(identity,Math.max(0,time),blinkSpeed,stepMs*motionRate) : idle.blink;
+    pose.blink = blink * weights.blink;
+  }
   return pose;
 }

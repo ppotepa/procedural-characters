@@ -2,6 +2,7 @@ import { projectedStyle } from "./portrait-light.js";
 import { makeRig } from "./portrait-rig.js";
 import { PRESETS } from "./portrait-styles.js";
 import { snapshotRelief } from "./portrait-relief.js";
+import { svgGuide } from "./post-guides.js";
 
 // Render exactly the supplied sample. The host can switch people without
 // regenerating their identities or advancing an animation clock.
@@ -36,6 +37,7 @@ export function svgTarget(host) {
     rig(pose,pose.blink,playing);
     return svg;
   }
+  draw.guide=side=>svgGuide(svg,side);
   draw.snapshot=(size)=>{
     const copy=svg.cloneNode(true);
     snapshotRelief(svg,copy);

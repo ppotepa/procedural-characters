@@ -24,7 +24,7 @@ export function webglTarget(canvas) {
   const edges=new Float32Array(4*(LIP_SEGMENTS+1));
   // xy and zw hold the two eyelid openings, sampled inner to outer.
   const lids=new Float32Array(17*4);
-  let person;
+  let person,lastState;
   const draw=({person:source,pose},view={})=>{
     const state={...defaultView,hairSwing:pose.hairSwing,...view};
     const actorDirty=lastActor!==source || lastExtras!==state.extras;
@@ -78,7 +78,10 @@ export function webglTarget(canvas) {
     state.lips=[half,edges[LIP_SEGMENTS*2],edges[LIP_SEGMENTS*2+1],(lip.left+lip.right)*.5+offset];
     [state.yaw,state.pitch,state.roll]=headAngles(state,pose);
     gpu.draw(person,state);
+    lastState=state;
   };
+  draw.readGuide=(size,samples)=>gpu.readGuide(person,lastState,size,samples);
+  draw.readDepth=size=>draw.readGuide(size,1).depth;
   draw.dispose=()=>canvas.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
   return draw;
 }

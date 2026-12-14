@@ -1,5 +1,6 @@
-import { hairSwing } from "./sculpt-motion.js";
+import { poseHairSwing } from "./sculpt-motion.js";
 import { attentionAt } from "./human-attention.js";
+import { normalizeIdle } from "./idle-profiles.js";
 import { perform } from "./portrait-identity.js";
 import { applyActivity, applyViseme, phraseTimeline } from "./activity.js";
 import { DEFAULT_SETTINGS, emotionalPose, moods, reactions } from "./portrait-performance.js";
@@ -35,7 +36,7 @@ function amount(value) {
 
 export function createScene({mood = "Spokój", reaction = null, reactionAt = 0, mode = "idle",
   text = "", language = "PL", activityAt = 0, energy = 65, stress = 10, intensity = 85,
-  trust = 55, close = 50, mask = 10, idle = true, loop = false, muted = false, aim = null} = {}) {
+  trust = 55, close = 50, mask = 10, idle = true, idleProfile, loop = false, muted = false, aim = null} = {}) {
   if (!Object.hasOwn(moods,mood)) throw new RangeError("Unknown mood " + mood);
   if (reaction !== null && !Object.hasOwn(reactions,reaction)) throw new RangeError("Unknown reaction " + reaction);
   if (!["idle","typing","speech"].includes(mode)) throw new RangeError("Unknown activity");
@@ -59,7 +60,8 @@ export function createScene({mood = "Spokój", reaction = null, reactionAt = 0, 
   return Object.freeze({
     settings:Object.freeze({mood,energy:amount(energy),stress:amount(stress),intensity:amount(intensity)}),
     relation:Object.freeze({trust:amount(trust),close:amount(close),mask:amount(mask)}),
-    reaction, reactionAt, activityAt, mode, timeline, duration, idle:!!idle, loop:!!loop, muted:!!muted,
+    reaction, reactionAt, activityAt, mode, timeline, duration, idle:!!idle, idleProfile:normalizeIdle(idleProfile),
+    loop:!!loop, muted:!!muted,
     aim:aim && Object.freeze([...aim]),
   });
 }
@@ -73,23 +75,25 @@ export function freezeFrame(person,timeMs,pose) {
   return Object.freeze({person,timeMs,pose:Object.freeze(resolved)});
 }
 
-function scenePose(person,scene,timeMs) {
+function scenePose(person,scene,timeMs,idleProfile,stepMs) {
   const {settings,relation,reaction,reactionAt,activityAt,idle} = scene;
   const age = timestamp(timeMs) - reactionAt;
   const base = emotionalPose(settings,relation,reaction ?? "Powitanie",reaction && age >= 0 ? age : null,person.identity);
   const pose = samplePerformance(person,{
     ...scene, base, time:idle ? timeMs : null, activityTime:timeMs-activityAt,
+    idleProfile, stepMs,
   });
   return pose;
 }
 
-export function sampleFrame(person,scene,timeMs) {
-  const pose=scenePose(person,scene,timeMs);
+export function sampleFrame(person,scene,timeMs,{stepMs=0}={}) {
+  const idleProfile=normalizeIdle(scene.idleProfile);
+  const pose=scenePose(person,scene,timeMs,idleProfile,stepMs);
   if(scene.idle) {
-    pose.hairSwing=hairSwing(ago=>{
-      const sample=ago?scenePose(person,scene,Math.max(0,timeMs-ago)):pose;
-      return [sample.followYaw,sample.followPitch+(sample.nod??0)*.32];
-    });
+    pose.hairSwing=poseHairSwing(
+      ago=>ago?scenePose(person,scene,Math.max(0,timeMs-ago),idleProfile,stepMs):pose,
+      {weight:idleProfile.weights.hair},
+    );
   }
   return freezeFrame(person,timeMs,pose);
 }
@@ -102,6 +106,7 @@ export function samplePerformance(person, {
   emotion, transition, base, mode="idle", timeline, time=null, activityTime=time??0,
   actor=person.actorIndex??0, loop=false, muted=false, open=-1, aim=null, adjustments={},
   viseme="AUTO", articulation=100, gestures=65, jawRange=100, expression=1, motion=1, blinkSpeed=1,
+  idle=true, idleProfile, stepMs=0, motionRate=1,
 } = {}) {
   const pose = base ? {...base} : expressionAt(emotion,time,transition);
   const active = timeline && mode !== "idle" && !(muted && mode === "speech") &&
@@ -118,7 +123,9 @@ export function samplePerformance(person, {
   pose.jaw = Math.max(0,Math.min(100,(pose.jaw ?? pose.open) * (jawRange / 100)));
   if (pose.seal === 100) pose.open = pose.jaw = 0;
   const intentX = pose.gaze ?? 0, intentY = pose.vertical ?? 0;
-  perform(pose,person.identity,time,{mode,expression,motion,blinkSpeed});
+  const profile = normalizeIdle(idleProfile);
+  const idleTime = idle ? time : null;
+  perform(pose,person.identity,idleTime,{mode,expression,motion,blinkSpeed,idleProfile:profile,stepMs,motionRate});
   for (const key of ["cornerL","cornerR","cheekL","cheekR"]) {
     if (!adjustments[key]) continue;
     const cheek = key.startsWith("cheek");
@@ -126,13 +133,14 @@ export function samplePerformance(person, {
     pose[key] = Math.max(cheek ? 0 : -100,Math.min(100,amount));
   }
   // Replace idle eye drift with the same eye-first fixation in every view.
-  const focus = attentionAt(person.identity,time);
+  const focus = attentionAt(person.identity,idleTime,profile.spacing);
   const attention = motion * (mode === "typing" ? .09 : mode === "speech" ? .52 : 1);
   const manual = mode === "typing" ? null : aim;
-  pose.gaze = manual?.[0] ?? signed(intentX + focus.gaze*attention);
-  pose.vertical = manual?.[1] ?? signed(intentY + focus.vertical*attention);
-  pose.followYaw = manual ? 0 : focus.yaw*attention;
-  pose.followPitch = manual ? 0 : focus.pitch*attention;
+  const {eyes,turn} = profile.weights;
+  pose.gaze = manual?.[0] ?? signed(intentX + focus.gaze*attention*eyes);
+  pose.vertical = manual?.[1] ?? signed(intentY + focus.vertical*attention*eyes);
+  pose.followYaw = manual || !turn ? 0 : focus.yaw*attention*turn;
+  pose.followPitch = manual || !turn ? 0 : focus.pitch*attention*turn;
   pose.lids = signed(pose.lids);
   pose.tilt = signed(pose.tilt ?? 0);
   return pose;
